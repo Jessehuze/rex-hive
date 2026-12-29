@@ -1145,58 +1145,91 @@ export function registerAgents(server: McpServer): void {
             forkedFromSessionId: source.session_id,
             retainOnExit: true,
           });
-          if (harness.name === "codex") forkServerPid = paneServerState(spawned.target)?.serverPid ?? null;
+          forkServerPid = paneServerState(spawned.target)?.serverPid ?? null;
         } catch (error) {
           if (codexHomeKey) rmSync(codexHomeDir(codexHomeKey), { recursive: true, force: true });
           throw error;
         }
 
-        const classifier = paneClassifierFor(source.command)!;
-        const readiness = await pollPaneReadiness(spawned.target, Math.max(0, deadline - Date.now()), classifier.hasInputBox);
-        if (harness.name === "codex") {
-          let found: Awaited<ReturnType<typeof waitForCodexFork>>;
-          try {
-            found = await waitForCodexFork(codexHomeKey!, source.session_id, deadline, spawned.target, forkServerPid);
-          } catch (error) {
+        try {
+          const classifier = paneClassifierFor(source.command)!;
+          const readiness = await pollPaneReadiness(spawned.target, Math.max(0, deadline - Date.now()), classifier.hasInputBox);
+          if (harness.name === "codex") {
+            let found: Awaited<ReturnType<typeof waitForCodexFork>>;
             try {
-              retireForkChild(project.id, spawned.agentId);
-            } catch (cleanupError) {
-              throw new Error(`Codex fork discovery failed (${String(error)}); child agent_id ${spawned.agentId} needs recovery (${String(cleanupError)}).`);
+              found = await waitForCodexFork(codexHomeKey!, source.session_id, deadline, spawned.target, forkServerPid);
+            } catch (error) {
+              try {
+                retireForkChild(project.id, spawned.agentId);
+              } catch (cleanupError) {
+                throw new Error(`Codex fork discovery failed (${String(error)}); child agent_id ${spawned.agentId} needs recovery (${String(cleanupError)}).`);
+              }
+              throw error;
             }
-            throw error;
-          }
-          if (found && "reissued" in found) {
+            if (found && "reissued" in found) {
+              const child = getAgentRow(project.id, spawned.agentId, "Call agent_list(include_closed: true).");
+              closeAgentRow(child.id, paneIdentity(child));
+              throw new Error(`Codex fork child agent_id ${spawned.agentId} pane ownership reissued: tmux server changed. No pane output was captured and no pane was removed.`);
+            }
+            if (found && "exitTail" in found) {
+              db.prepare("UPDATE agents SET exit_tail = ? WHERE id = ?").run(found.exitTail, spawned.agentId);
+              discardOrphanedPane(spawned.target);
+              retireForkChild(project.id, spawned.agentId);
+              throw new Error(`Codex fork child agent_id ${spawned.agentId} exited before it was ready. Pane output:\n${found.exitTail}`);
+            }
+            if (!found) {
+              try {
+                retireForkChild(project.id, spawned.agentId);
+              } catch (cleanupError) {
+                throw new Error(`Codex fork session was not identified within ${PANE_READY_MS}ms; child agent_id ${spawned.agentId} needs recovery (${String(cleanupError)}).`);
+              }
+              throw new Error(`Codex fork session was not identified within ${PANE_READY_MS}ms; child agent_id ${spawned.agentId} was retired.`);
+            }
             const child = getAgentRow(project.id, spawned.agentId, "Call agent_list(include_closed: true).");
-            closeAgentRow(child.id, paneIdentity(child));
-            throw new Error(`Codex fork child agent_id ${spawned.agentId} pane ownership reissued: tmux server changed. No pane output was captured and no pane was removed.`);
-          }
-          if (found && "exitTail" in found) {
-            db.prepare("UPDATE agents SET exit_tail = ? WHERE id = ?").run(found.exitTail, spawned.agentId);
-            discardOrphanedPane(spawned.target);
-            retireForkChild(project.id, spawned.agentId);
-            throw new Error(`Codex fork child agent_id ${spawned.agentId} exited before it was ready. Pane output:\n${found.exitTail}`);
-          }
-          if (!found) {
-            try {
+            if (!stillOwnsPane(child, "agent_fork session discovery")) {
               retireForkChild(project.id, spawned.agentId);
-            } catch (cleanupError) {
-              throw new Error(`Codex fork session was not identified within ${PANE_READY_MS}ms; child agent_id ${spawned.agentId} needs recovery (${String(cleanupError)}).`);
+              throw new Error(`Codex fork child agent_id ${spawned.agentId} no longer owns its pane.`);
             }
-            throw new Error(`Codex fork session was not identified within ${PANE_READY_MS}ms; child agent_id ${spawned.agentId} was retired.`);
+            const bound = db.prepare(
+              "UPDATE agents SET session_id = ?, transcript_path = ? WHERE id = ? AND status = 'running' AND tmux_target = ? AND tmux_socket = ? AND pane_pid = ? AND session_id = '' AND forked_from_session_id = ?",
+            ).run(found.sessionId, found.transcriptPath, child.id, child.tmux_target, child.tmux_socket, child.pane_pid, source.session_id);
+            if (bound.changes !== 1) {
+              retireForkChild(project.id, spawned.agentId);
+              throw new Error(`Codex fork identity could not be bound to child agent_id ${spawned.agentId}; the child was retired.`);
+            }
+            const choice = readiness === "ready" ? classifier.choiceCheck(spawned.target) : { awaitingChoice: null, tail: "" };
+            return {
+              agent_id: spawned.agentId,
+              actor_id: spawned.actorId,
+              name,
+              tmux_target: spawned.target,
+              forked_from_agent_id: source.id,
+              forked_from_session_id: source.session_id,
+              session_id: found.sessionId,
+              ready: readiness === "ready" && choice.awaitingChoice !== true,
+              permission_note: "Claude Code process-scoped permission grants are not copied to a fork; approve them again in the child if prompted.",
+              ...(readiness !== "ready" || choice.awaitingChoice === true ? {
+                note: readiness === "timeout" ? "The child session was found, but its pane did not reach a classifiable input box before the readiness deadline." : "The child session was found, but the pane is waiting on a choice. Clear it before sending an assignment.",
+                tail: choice.tail || capturePaneQuietly(spawned.target),
+              } : {}),
+            };
           }
-          const child = getAgentRow(project.id, spawned.agentId, "Call agent_list(include_closed: true).");
-          if (!stillOwnsPane(child, "agent_fork session discovery")) {
-            retireForkChild(project.id, spawned.agentId);
-            throw new Error(`Codex fork child agent_id ${spawned.agentId} no longer owns its pane.`);
+
+          let tail: string | undefined;
+          let exited = false;
+          let dialog = false;
+          if (readiness === "gone") {
+            exited = true;
+            tail = captureFinalScreen(spawned.target, 30);
+            db.prepare("UPDATE agents SET exit_tail = ? WHERE id = ?").run(tail, spawned.agentId);
+            discardOrphanedPane(spawned.target);
+          } else if (readiness === "ready") {
+            const choice = classifier.choiceCheck(spawned.target);
+            dialog = choice.awaitingChoice === true;
+            if (dialog) tail = choice.tail;
+          } else {
+            tail = capturePaneQuietly(spawned.target);
           }
-          const bound = db.prepare(
-            "UPDATE agents SET session_id = ?, transcript_path = ? WHERE id = ? AND status = 'running' AND tmux_target = ? AND tmux_socket = ? AND pane_pid = ? AND session_id = '' AND forked_from_session_id = ?",
-          ).run(found.sessionId, found.transcriptPath, child.id, child.tmux_target, child.tmux_socket, child.pane_pid, source.session_id);
-          if (bound.changes !== 1) {
-            retireForkChild(project.id, spawned.agentId);
-            throw new Error(`Codex fork identity could not be bound to child agent_id ${spawned.agentId}; the child was retired.`);
-          }
-          const choice = readiness === "ready" ? classifier.choiceCheck(spawned.target) : { awaitingChoice: null, tail: "" };
           return {
             agent_id: spawned.agentId,
             actor_id: spawned.actorId,
@@ -1204,43 +1237,20 @@ export function registerAgents(server: McpServer): void {
             tmux_target: spawned.target,
             forked_from_agent_id: source.id,
             forked_from_session_id: source.session_id,
-            session_id: found.sessionId,
-            ready: readiness === "ready" && choice.awaitingChoice !== true,
+            session_id: childSessionId,
+            ready: readiness === "ready" && !dialog,
             permission_note: "Claude Code process-scoped permission grants are not copied to a fork; approve them again in the child if prompted.",
-            ...(readiness !== "ready" || choice.awaitingChoice === true ? {
-              note: readiness === "timeout" ? "The child session was found, but its pane did not reach a classifiable input box before the readiness deadline." : "The child session was found, but the pane is waiting on a choice. Clear it before sending an assignment.",
-              tail: choice.tail || capturePaneQuietly(spawned.target),
-            } : {}),
+            ...(exited ? { note: "The forked session was created, but its pane exited before becoming ready.", tail } : dialog ? { note: "The forked session is waiting on a choice. Clear it before sending an assignment.", tail } : readiness === "timeout" ? { note: "The forked session was created, but its pane did not reach a classifiable input box before the readiness deadline.", tail } : {}),
           };
+        } finally {
+          if (spawned.retainedWindow && forkServerPid) {
+            let currentServerPid: string | null = null;
+            try {
+              currentServerPid = tmux("list-panes", "-t", spawned.retainedWindow, "-F", "#{pid}").split("\n")[0] ?? null;
+            } catch {}
+            if (currentServerPid === forkServerPid) setRemainOnExit(spawned.retainedWindow, false);
+          }
         }
-
-        let tail: string | undefined;
-        let exited = false;
-        let dialog = false;
-        if (readiness === "gone") {
-          exited = true;
-          tail = captureFinalScreen(spawned.target, 30);
-          db.prepare("UPDATE agents SET exit_tail = ? WHERE id = ?").run(tail, spawned.agentId);
-          discardOrphanedPane(spawned.target);
-        } else if (readiness === "ready") {
-          const choice = classifier.choiceCheck(spawned.target);
-          dialog = choice.awaitingChoice === true;
-          if (dialog) tail = choice.tail;
-        } else {
-          tail = capturePaneQuietly(spawned.target);
-        }
-        return {
-          agent_id: spawned.agentId,
-          actor_id: spawned.actorId,
-          name,
-          tmux_target: spawned.target,
-          forked_from_agent_id: source.id,
-          forked_from_session_id: source.session_id,
-          session_id: childSessionId,
-          ready: readiness === "ready" && !dialog,
-          permission_note: "Claude Code process-scoped permission grants are not copied to a fork; approve them again in the child if prompted.",
-          ...(exited ? { note: "The forked session was created, but its pane exited before becoming ready.", tail } : dialog ? { note: "The forked session is waiting on a choice. Clear it before sending an assignment.", tail } : readiness === "timeout" ? { note: "The forked session was created, but its pane did not reach a classifiable input box before the readiness deadline.", tail } : {}),
-        };
       }),
   );
 

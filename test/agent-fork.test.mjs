@@ -110,6 +110,77 @@ function bareSource({ kind = "agent", command = "claude", cwd = dirs.projectDir,
 }
 
 describe("agent_fork", NEEDS_TMUX, () => {
+  it("a successful Claude fork clears remain-on-exit and lets a sibling pane leave", async () => {
+    const parent = await sourceClaude("fork-remain-claude-source");
+    const receipt = await mcp.call("agent_fork", { agent_id: parent.agent_id, name: "fork-remain-claude-child" });
+    const window = execFileSync(
+      "tmux",
+      ["display-message", "-p", "-t", receipt.tmux_target, "#{session_name}:#{window_id}"],
+      { encoding: "utf8" },
+    ).trim();
+
+    assert.doesNotMatch(execFileSync("tmux", ["show-window-options", "-t", window], { encoding: "utf8" }), /remain-on-exit on/);
+
+    const sibling = execFileSync(
+      "tmux",
+      ["split-window", "-d", "-P", "-F", "#{pane_id}", "-t", window, "printf SIBLING_EXITED; exit 0"],
+      { encoding: "utf8" },
+    ).trim();
+    let panes = "";
+    const deadline = Date.now() + 10000;
+    do {
+      panes = execFileSync("tmux", ["list-panes", "-t", window, "-F", "#{pane_id} #{pane_dead}"], { encoding: "utf8" });
+      if (!panes.split("\n").some((line) => line.startsWith(`${sibling} `))) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    } while (Date.now() < deadline);
+    assert.equal(panes.split("\n").some((line) => line.startsWith(`${sibling} `)), false, `sibling pane should leave after exit. Got: ${panes}`);
+  });
+
+  it("a successful Codex fork clears remain-on-exit on its split window", async () => {
+    await mcp.call("agent_spawn", { name: "fork-remain-codex-source", command: fakeCodex, model: "gpt-6.1-sol" });
+    const parent = await liveAgentRow(mcp, "fork-remain-codex-source");
+    const source = db.prepare("SELECT * FROM agents WHERE id = ?").get(parent.agent_id);
+    const sourceSessionId = randomUUID();
+    const dateParts = new Date().toISOString().slice(0, 10).split("-");
+    const sessions = join(dirs.dataDir, "codex-homes", source.codex_home, "sessions", ...dateParts);
+    mkdirSync(sessions, { recursive: true });
+    const sourceTranscript = join(sessions, `rollout-${sourceSessionId}.jsonl`);
+    writeFileSync(sourceTranscript, JSON.stringify({ type: "session_meta", payload: { id: sourceSessionId, session_id: sourceSessionId } }) + "\n");
+    db.prepare("UPDATE agents SET session_id = ?, transcript_path = ? WHERE id = ?").run(sourceSessionId, sourceTranscript, source.id);
+
+    const receipt = await mcp.call("agent_fork", { agent_id: source.id, name: "fork-remain-codex-child" });
+    const window = execFileSync(
+      "tmux",
+      ["display-message", "-p", "-t", receipt.tmux_target, "#{session_name}:#{window_id}"],
+      { encoding: "utf8" },
+    ).trim();
+
+    assert.doesNotMatch(execFileSync("tmux", ["show-window-options", "-t", window], { encoding: "utf8" }), /remain-on-exit on/);
+  });
+
+  it("a Codex fork that throws after its pane exits clears remain-on-exit after saving the final screen", async () => {
+    await mcp.call("agent_spawn", { name: "fork-throw-codex-source", command: noForkCodex, model: "gpt-6.1-sol" });
+    const parent = await liveAgentRow(mcp, "fork-throw-codex-source");
+    const source = db.prepare("SELECT * FROM agents WHERE id = ?").get(parent.agent_id);
+    const sourceSessionId = randomUUID();
+    const dateParts = new Date().toISOString().slice(0, 10).split("-");
+    const sessions = join(dirs.dataDir, "codex-homes", source.codex_home, "sessions", ...dateParts);
+    mkdirSync(sessions, { recursive: true });
+    const sourceTranscript = join(sessions, `rollout-${sourceSessionId}.jsonl`);
+    writeFileSync(sourceTranscript, JSON.stringify({ type: "session_meta", payload: { id: sourceSessionId, session_id: sourceSessionId } }) + "\n");
+    db.prepare("UPDATE agents SET session_id = ?, transcript_path = ? WHERE id = ?").run(sourceSessionId, sourceTranscript, source.id);
+
+    await assert.rejects(mcp.call("agent_fork", { agent_id: source.id, name: "fork-throw-codex-child" }), /exited before it was ready/);
+    const child = db.prepare("SELECT * FROM agents WHERE name = 'fork-throw-codex-child'").get();
+    assert.match(child.exit_tail, /CODEX_FORK_EXIT/);
+    const window = execFileSync(
+      "tmux",
+      ["display-message", "-p", "-t", source.tmux_target, "#{session_name}:#{window_id}"],
+      { encoding: "utf8" },
+    ).trim();
+    assert.doesNotMatch(execFileSync("tmux", ["show-window-options", "-t", window], { encoding: "utf8" }), /remain-on-exit on/);
+  });
+
   it("fork creates a child and leaves the source worker unchanged", async () => {
     const parent = await sourceClaude("fork-source");
     const output = join(dirs.tmp, "fork-writable-output");
@@ -387,6 +458,7 @@ describe("agent_fork", NEEDS_TMUX, () => {
     mkdirSync(join(reissueTmuxDir, `tmux-${process.getuid()}`), { mode: 0o700 });
     const socket = tmuxSocketPath(undefined, reissueTmuxDir);
     const marker = join(shimDir, "reissued");
+    const optionAfterReissue = join(shimDir, "set-window-option-after-reissue");
     const realTmux = execFileSync("which", ["tmux"], { encoding: "utf8" }).trim();
     const reissueMcp = new McpClient({
       cwd: dirs.projectDir,
@@ -417,6 +489,7 @@ describe("agent_fork", NEEDS_TMUX, () => {
     writeFileSync(
       join(shimDir, "tmux"),
       `#!/bin/sh\n` +
+        `if [ "$1" = "set-window-option" ] && [ -e ${JSON.stringify(marker)} ]; then : > ${JSON.stringify(optionAfterReissue)}; fi\n` +
         `if [ "$1" = "list-panes" ] && [ "$2" = "-t" ] && [ "$5" = '#{pid} #{pane_id} #{pane_dead}' ] && [ ! -e ${JSON.stringify(marker)} ]; then\n` +
         `  if [ ! -e ${JSON.stringify(marker + ".launch")} ]; then : > ${JSON.stringify(marker + ".launch")}; exec ${JSON.stringify(realTmux)} -S ${JSON.stringify(socket)} "$@"; fi\n` +
         `  target="$3"\n` +
@@ -444,6 +517,7 @@ describe("agent_fork", NEEDS_TMUX, () => {
       );
       const child = db.prepare("SELECT * FROM agents WHERE name = 'codex-reissued-child'").get();
       assert.ok(existsSync(marker), "the tmux server must restart after the child's pane exits");
+      assert.equal(existsSync(optionAfterReissue), false, "no window option call may reach the replacement server");
       assert.equal(child.status, "closed");
       assert.notEqual(child.codex_home, "");
       assert.ok(existsSync(join(dirs.dataDir, "codex-homes", child.codex_home)));
