@@ -432,12 +432,22 @@ describe("agent_fork", NEEDS_TMUX, () => {
     const sourceHash = hash(sourceTranscript);
     const sourceConfigHash = hash(join(dirs.dataDir, "codex-homes", source.codex_home, "config.toml"));
 
-    const startedAt = Date.now();
-    await assert.rejects(
-      mcp.call("agent_fork", { agent_id: source.id, name: "codex-timeout-child" }),
-      (error) => /CODEX_FORK_EXIT/.test(error.message) && /exited before it was ready/.test(error.message),
-    );
-    assert.ok(Date.now() - startedAt < 1000, "a dead fork must not wait for the readiness deadline");
+    const deadForkMcp = new McpClient({
+      cwd: dirs.projectDir,
+      dataDir: dirs.dataDir,
+      env: { HIVE_AGENT_ID: OWNER, HOME: dirs.tmp, HIVE_SPAWN_READY_MS: "20000" },
+    });
+    await deadForkMcp.start();
+    try {
+      const startedAt = Date.now();
+      await assert.rejects(
+        deadForkMcp.call("agent_fork", { agent_id: source.id, name: "codex-timeout-child" }),
+        (error) => /CODEX_FORK_EXIT/.test(error.message) && /exited before it was ready/.test(error.message),
+      );
+      assert.ok(Date.now() - startedAt < 10000, "a dead fork must not wait for the readiness deadline");
+    } finally {
+      await deadForkMcp.close();
+    }
     const child = db.prepare("SELECT * FROM agents WHERE name = 'codex-timeout-child'").get();
     assert.ok(child);
     assert.equal(child.status, "closed");
