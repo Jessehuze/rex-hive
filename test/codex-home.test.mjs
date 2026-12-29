@@ -87,7 +87,7 @@ describe("ensureCodexHome writes a real, self-contained per-worker home", () => 
     });
   });
 
-  it("keeps read-only config.toml and argv byte-identical when writable paths are omitted", () => {
+  it("no effort writes no key", () => {
     const key = `worker-${counter}`;
     const { extraArgs } = build({ key, readOnly: true, realConfigSource: join(scratch, "absent-config.toml") });
     const expectedConfig = [
@@ -111,7 +111,47 @@ describe("ensureCodexHome writes a real, self-contained per-worker home", () => 
     ].join("\n");
 
     assert.equal(readFileSync(join(codexHomeDir(key), "config.toml"), "utf8"), expectedConfig);
-    assert.deepEqual(extraArgs, ["--dangerously-bypass-hook-trust", "--sandbox", "read-only", "-c", 'approval_policy="never"']);
+    assert.equal(parseToml(readFileSync(join(codexHomeDir(key), "config.toml"), "utf8")).model_reasoning_effort, undefined);
+    assert.deepEqual(extraArgs, ["--dangerously-bypass-hook-trust", "--sandbox", "read-only", "--ask-for-approval", "never"]);
+  });
+
+  it("writes the worker's reasoning effort into config.toml instead of launch arguments", () => {
+    const key = `worker-${counter}`;
+    const { extraArgs } = build({ key, reasoningEffort: "high" });
+    const config = parseToml(readFileSync(join(codexHomeDir(key), "config.toml"), "utf8"));
+    assert.equal(config.model_reasoning_effort, "high");
+    assert.equal(extraArgs.some((arg) => arg.includes("model_reasoning_effort")), false);
+  });
+
+  it("refreshes MCP env without changing unrelated config", () => {
+    const key = `worker-${counter}`;
+    build({ key });
+    const before = [
+      'developer_instructions = """hello worker',
+      '"""',
+      'project_doc_fallback_filenames = ["CLAUDE.md"]',
+      "",
+      `[projects.${JSON.stringify(repoReal)}]`,
+      'trust_level = "trusted"',
+      "",
+      "[mcp_servers.hive]",
+      'default_tools_approval_mode = "approve"',
+      `command = ${JSON.stringify(PINNED_NODE)}`,
+      `args = [${JSON.stringify(join(REPO_ROOT, "dist", "index.js"))}]`,
+      "",
+      "[mcp_servers.hive.env]",
+      'HIVE_AGENT_ID = "old"',
+      "",
+      "[tui]",
+      'status_line = ["context-used"]',
+      "",
+    ].join("\n");
+    writeFileSync(join(codexHomeDir(key), "config.toml"), before);
+
+    refreshCodexMcpEnv(key, { HIVE_AGENT_ID: "agent:42" });
+
+    const expected = before.replace('HIVE_AGENT_ID = "old"', 'HIVE_AGENT_ID = "agent:42"');
+    assert.equal(readFileSync(join(codexHomeDir(key), "config.toml"), "utf8"), expected);
   });
 
   it("uses only the generated Codex profile for configured writable paths, even with hostile real config", () => {
@@ -138,7 +178,7 @@ describe("ensureCodexHome writes a real, self-contained per-worker home", () => 
     assert.equal(parsed.sandbox_mode, undefined);
     assert.equal(parsed.permissions.other, undefined);
     assert.equal(parsed.profiles, undefined);
-    assert.deepEqual(extraArgs, ["--dangerously-bypass-hook-trust", "-c", 'approval_policy="never"']);
+    assert.deepEqual(extraArgs, ["--dangerously-bypass-hook-trust", "--ask-for-approval", "never"]);
   });
 
   it("symlinks auth.json to the given source, never copies it", () => {
@@ -160,11 +200,11 @@ describe("ensureCodexHome writes a real, self-contained per-worker home", () => 
     assert.ok(extraArgs.includes("--dangerously-bypass-approvals-and-sandbox"));
   });
 
-  it("adds --add-dir pointing at the git-common-dir when cwd is a git repo", () => {
+  it("omits --add-dir while trusting the primary project root in config.toml", () => {
     const { extraArgs } = build();
-    const i = extraArgs.indexOf("--add-dir");
-    assert.notEqual(i, -1);
-    assert.equal(extraArgs[i + 1], join(repoReal, ".git"));
+    assert.equal(extraArgs.includes("--add-dir"), false);
+    const config = parseToml(readFileSync(join(codexHomeDir(`worker-${counter - 1}`), "config.toml"), "utf8"));
+    assert.equal(config.projects[repoReal].trust_level, "trusted");
   });
 
   it("omits --add-dir, rather than pointing it at nothing useful, when cwd is not a git repo", () => {

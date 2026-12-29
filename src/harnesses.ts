@@ -81,6 +81,58 @@ export function commandHead(command: string): string {
   return command.trim().split(/\s+/)[0] ?? "";
 }
 
+export function splitCodexEffortArgs(args: string[]): { effort: string | undefined; args: string[] } {
+  let effort: string | undefined;
+  const kept: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    let value: string | undefined;
+    let consumed = 1;
+    if (arg === "-c" || arg === "--config") {
+      value = args[i + 1];
+      if (value !== undefined) consumed = 2;
+    } else if (arg.startsWith("--config=")) {
+      value = arg.slice("--config=".length);
+    } else if (arg.startsWith("-c") && arg.length > 2) {
+      value = arg.slice(2);
+    }
+
+    const match = value?.match(/^model_reasoning_effort=(?:"([^"]*)"|'([^']*)'|([^\s]+))$/);
+    if (match) {
+      const candidate = match[1] ?? match[2] ?? match[3];
+      effort = ["low", "medium", "high", "xhigh"].includes(candidate) ? candidate : undefined;
+      if (effort) {
+        i += consumed - 1;
+        continue;
+      }
+    }
+
+    for (let j = 0; j < consumed; j++) {
+      if (args[i + j] !== undefined) kept.push(args[i + j]);
+    }
+    i += consumed - 1;
+  }
+  return { effort, args: kept };
+}
+
+export function codexReasoningEffortOverride(args: string[]): string | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i];
+    let value: string | undefined;
+    if (arg === "-c" || arg === "--config") {
+      value = args[i + 1];
+      i++;
+    } else if (arg.startsWith("--config=")) {
+      value = arg.slice("--config=".length);
+    } else if (arg.startsWith("-c") && arg.length > 2) {
+      value = arg.slice(2);
+    }
+    const match = value?.match(/^\s*(model_reasoning_effort\s*=\s*.+?)\s*$/);
+    if (match) return match[1];
+  }
+  return undefined;
+}
+
 export function carriesNameFlag(tokens: string[]): boolean {
   return tokens.some(
     (arg) => arg === "--name" || arg.startsWith("--name=") || (arg.startsWith("-n") && !arg.startsWith("--")),

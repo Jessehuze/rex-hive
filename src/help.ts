@@ -156,7 +156,7 @@ runbook (fork it first), not a pad write.`,
 
   agents: `AGENTS — spawn and drive worker sessions in tmux
 
-  agent_spawn(name?, model?, command?, extra_args?, harness?, read_only?, writable_paths?, cwd?, placement?, layout?, todo_id?) —
+  agent_spawn(name?, model?, effort?, command?, extra_args?, harness?, read_only?, writable_paths?, cwd?, placement?, layout?, todo_id?) —
     start a worker (default command: claude) in session hive-main.
     placement="split" (default) tiles the worker as a pane in the lead's
     window so the whole crew shares one screen; placement="window" gives it
@@ -171,7 +171,8 @@ runbook (fork it first), not a pad write.`,
     PREPEND to the first prompt. A same-project worker or lead currently
     stopped by that harness's usage limit makes spawn retryable until its
     reset or bounded deadline; hive does not queue spawns.
-    Workers run with HIVE_PROJECT_LOCK=1.
+    effort sets Claude's --effort or a Codex worker's config.toml reasoning
+    effort. Workers run with HIVE_PROJECT_LOCK=1.
   agent_fork(agent_id, name, cwd?, model?, effort?, read_only?, todo_id?,
     placement?, layout?):
     make a new worker from a same-project Claude or Codex session. The child

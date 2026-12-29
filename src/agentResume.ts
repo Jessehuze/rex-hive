@@ -7,12 +7,13 @@ import {
   assertCodexWritableProfile,
   codexHomeDir,
   codexLaunchArgs,
+  addCodexReasoningEffortIfMissing,
   ensureCodexHooksFile,
   refreshCodexMcpEnv,
 } from "./codexHome.js";
 import { agentIdentityEnv, branchAt, LEAD_KIND, resumeAgent, storedLaunchOptions } from "./spawn.js";
 import { ensureWorkerHooksFile } from "./hooks.js";
-import { harnessFor, resolvedCommandPrefix, type HarnessCapabilities } from "./harnesses.js";
+import { harnessFor, resolvedCommandPrefix, splitCodexEffortArgs, type HarnessCapabilities } from "./harnesses.js";
 import { loadProjectYml } from "./projectYml.js";
 import { limitedHarness, observeProjectUsageLimits } from "./usageLimit.js";
 import { DEFAULT_LAYOUT } from "./tmux.js";
@@ -193,19 +194,21 @@ export async function resumeWorker(
 
   if (resumeHarness.name === "codex") {
     if (writablePaths) assertCodexWritableProfile(agent.codex_home!, writablePaths);
+    const codexArgs = splitCodexEffortArgs(launchOptions.args);
     commandString = workerCommandString({
       command: resolvedCommandPrefix(agent.command) || "codex",
       model: agent.model ?? extractCommandFlag(agent.command, "--model"),
       displayName: agent.name,
       extraArgs: [
         ...codexLaunchArgs(agent.cwd, launchOptions.readOnly, writablePaths),
-        ...stripSessionArgs(launchOptions.args),
+        ...stripSessionArgs(codexArgs.args),
         "resume",
         agent.session_id,
       ],
     });
     resumeEnv = workerPaneEnvironment(projectConfig, resumeHarness, codexHomeDir(agent.codex_home!));
     ensureCodexHooksFile(agent.codex_home!, { includePostToolUse: projectConfig?.context_checkpoint_percent != null });
+    addCodexReasoningEffortIfMissing(agent.codex_home!, codexArgs.effort);
     refreshCodexMcpEnv(agent.codex_home!, agentIdentityEnv(agent.actor_id, agent.name, project.path));
   } else {
     commandString = workerCommandString({

@@ -33,6 +33,7 @@ export interface CodexHomeInput {
   serverEnv?: Record<string, string>;
   cwd: string;
   brief: string;
+  reasoningEffort?: string;
 
   // Tests only; production never sets it, so it resolves to the real ~/.codex/auth.json.
   authSource?: string;
@@ -362,6 +363,15 @@ function mcpEnvTable(env: Record<string, string>): string[] {
   return [`[mcp_servers.hive.env]`, ...entries.map(([k, v]) => `${k} = ${tomlString(v)}`), ""];
 }
 
+export function addCodexReasoningEffortIfMissing(key: string, effort: string | undefined): void {
+  if (!effort) return;
+  const path = join(codexHomeDir(key), "config.toml");
+  if (!existsSync(path)) return;
+  const current = readFileSync(path, "utf8");
+  if (current.split(/\r?\n/).some((line) => line.startsWith("model_reasoning_effort"))) return;
+  writeFileSync(path, `model_reasoning_effort = ${tomlString(effort)}\n${current}`);
+}
+
 // Resume reuses a home written at spawn, so its env table can predate a rename or this fix itself.
 export function refreshCodexMcpEnv(key: string, env: Record<string, string>): void {
   const path = join(codexHomeDir(key), "config.toml");
@@ -376,6 +386,7 @@ export function refreshCodexMcpEnv(key: string, env: Record<string, string>): vo
 // accepted silently, delivered to nobody. See tmux-and-panes.md, "the brief-delivery TOML trap".
 function configToml(input: {
   developerInstructions: string;
+  reasoningEffort?: string;
   projectRoot: string;
   nodeBin: string;
   indexJs: string;
@@ -391,6 +402,7 @@ function configToml(input: {
       // hive's own default, not copied: without it a worker in an AGENTS.md-less project reads no
       // project doc at all.
       `project_doc_fallback_filenames = ${tomlStringArray(["CLAUDE.md"])}`,
+      ...(input.reasoningEffort ? [`model_reasoning_effort = ${tomlString(input.reasoningEffort)}`] : []),
       // Copied when set, never defaulted: hive cannot choose a context window on anyone's behalf.
       ...(input.modelContextWindow !== null ? [`model_context_window = ${input.modelContextWindow}`] : []),
       ...(input.modelAutoCompactTokenLimit !== null
@@ -415,20 +427,16 @@ function configToml(input: {
 }
 
 // Pure on purpose: agent_resume reuses it against an EXISTING home, so it must not write.
-export function codexLaunchArgs(cwd: string, readOnly = false, writablePaths?: string[]): string[] {
-  const root = gitPrimaryRoot(cwd);
-  const commonDir = root ? join(root, ".git") : null;
+export function codexLaunchArgs(_cwd: string, readOnly = false, writablePaths?: string[]): string[] {
   return [
     // Declining review of hive's OWN generated hooks.json, not a stranger's - see the reference.
     "--dangerously-bypass-hook-trust",
     // NOT parity with claude's posture, and --add-dir is NOT containment - see the reference.
     ...(readOnly
       ? writablePaths
-        ? ["-c", 'approval_policy="never"']
-        : ["--sandbox", "read-only", "-c", 'approval_policy="never"']
+        ? ["--ask-for-approval", "never"]
+        : ["--sandbox", "read-only", "--ask-for-approval", "never"]
       : ["--dangerously-bypass-approvals-and-sandbox"]),
-    // Inert alongside the flag above, kept because its value seeds [projects.<root>] trust.
-    ...(commonDir && !readOnly ? ["--add-dir", commonDir] : []),
   ];
 }
 
@@ -520,6 +528,7 @@ export function ensureCodexHome(
     join(home, "config.toml"),
     configToml({
       developerInstructions,
+      reasoningEffort: input.reasoningEffort,
       projectRoot,
       nodeBin: stableInterpreter(),
       indexJs,

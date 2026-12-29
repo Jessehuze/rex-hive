@@ -22,6 +22,8 @@ import {
   commandHead,
   harnessFor,
   harnessNames, readOnlyExtraArgsAllowed,
+  splitCodexEffortArgs,
+  codexReasoningEffortOverride,
   paneClassifierFor, type PaneClassifier,
   resolvedCommandPrefix,
   screenClassifiable,
@@ -425,12 +427,7 @@ function effortForAgent(agent: AgentRow, harness: string): string | undefined {
     }
     return undefined;
   }
-  for (let i = args.length - 1; i >= 0; i--) {
-    const value = args[i] === "-c" ? args[i + 1] : args[i].startsWith("-c") ? args[i].slice(2) : args[i];
-    const match = /^model_reasoning_effort=(low|medium|high|xhigh)$/.exec(value ?? "");
-    if (match) return match[1];
-  }
-  return undefined;
+  return splitCodexEffortArgs(args).effort;
 }
 
 function effortArgs(harness: string, effort: string | undefined): string[] {
@@ -620,6 +617,7 @@ export function registerAgents(server: McpServer): void {
           .optional()
           .describe("Display name; defaults to worker-N. This is how you address the worker later."),
         model: z.string().optional().describe("Passed as --model to the agent command."),
+        effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional().describe("Reasoning effort override. Codex accepts low, medium, high and xhigh; Claude also accepts max."),
         command: z
           .string()
           .optional()
@@ -748,6 +746,25 @@ export function registerAgents(server: McpServer): void {
         )) {
           throw new Error("read_only requires a bare claude or codex executable and no extra_args; launch overrides can bypass its restrictions.");
         }
+        if (args.effort && !["claude", "codex"].includes(harness.name)) {
+          throw new Error(`effort is not supported by ${harness.name}.`);
+        }
+        const extraArgs = args.extra_args ?? [];
+        const extraEffort = effortForAgent({ extra_args: JSON.stringify(extraArgs) } as AgentRow, harness.name);
+        if (args.effort && extraEffort && args.effort !== extraEffort) {
+          throw new Error(`effort "${args.effort}" conflicts with extra_args effort "${extraEffort}".`);
+        }
+        if (args.effort && harness.name === "codex") {
+          const remainingOverride = codexReasoningEffortOverride(splitCodexEffortArgs(extraArgs).args);
+          if (remainingOverride) {
+            throw new Error(`effort "${args.effort}" conflicts with unconverted extra_args override "${remainingOverride}".`);
+          }
+        }
+        const effort = args.effort ?? extraEffort;
+        const persistedExtraArgs = [...extraArgs];
+        if (args.effort && !extraEffort) persistedExtraArgs.push(...effortArgs(harness.name, args.effort));
+        else if (args.effort) effortArgs(harness.name, args.effort);
+        const launchExtraArgs = harness.name === "codex" ? splitCodexEffortArgs(persistedExtraArgs).args : persistedExtraArgs;
         const writablePaths = normalizeWritablePaths(cwd, args.read_only ?? false, args.writable_paths);
         const mintsSession = harness.mintsSessionId;
 
@@ -774,7 +791,7 @@ export function registerAgents(server: McpServer): void {
           const briefPath = harness.briefDelivery ? writeAgentBrief(agentId, brief!) : undefined;
           let homeArgs: string[] = [];
           if (codexHomeKey) {
-            const home = ensureCodexHome({ key: codexHomeKey, actorId, serverEnv: agentIdentityEnv(actorId, name, project.path), cwd, brief: brief!, readOnly: args.read_only, writablePaths, includePostToolUse: projectConfig?.context_checkpoint_percent != null });
+            const home = ensureCodexHome({ key: codexHomeKey, actorId, serverEnv: agentIdentityEnv(actorId, name, project.path), cwd, brief: brief!, reasoningEffort: effort, readOnly: args.read_only, writablePaths, includePostToolUse: projectConfig?.context_checkpoint_percent != null });
             homeArgs = home.extraArgs;
             codexInstructionLayers = home.instructionLayers;
           }
@@ -786,8 +803,8 @@ export function registerAgents(server: McpServer): void {
             extraArgs: [
               ...homeArgs,
               ...(mintsSession
-                ? [...(sessionId ? ["--session-id", sessionId] : []), ...(args.extra_args ?? [])]
-                : (args.extra_args ?? [])),
+                ? [...(sessionId ? ["--session-id", sessionId] : []), ...launchExtraArgs]
+                : launchExtraArgs),
             ],
             settingsPath: harness.briefDelivery ? ensureWorkerHooksFile(agentId, { readOnly: args.read_only, writablePaths, includePostToolUse: projectConfig?.context_checkpoint_percent != null }) : undefined,
             briefPath,
@@ -818,7 +835,7 @@ export function registerAgents(server: McpServer): void {
             sessionId,
             codexHome: codexHomeKey,
             model: args.model,
-            extraArgs: args.extra_args,
+            extraArgs: persistedExtraArgs,
             readOnly: args.read_only,
             writablePaths,
             todoId: args.todo_id,
@@ -1052,6 +1069,7 @@ export function registerAgents(server: McpServer): void {
               serverEnv: agentIdentityEnv(actorId, name, project.path),
               cwd,
               brief,
+              reasoningEffort: effort,
               readOnly,
               writablePaths,
               includePostToolUse: projectConfig?.context_checkpoint_percent != null,
@@ -1066,7 +1084,7 @@ export function registerAgents(server: McpServer): void {
               command: resolvedCommandPrefix(source.command) || "codex",
               model,
               displayName: name,
-              extraArgs: [...home.extraArgs, "-C", cwd, ...forkEffort, "fork", source.session_id],
+              extraArgs: [...home.extraArgs, "-C", cwd, ...(harness.name === "codex" ? [] : forkEffort), "fork", source.session_id],
             });
           }
 

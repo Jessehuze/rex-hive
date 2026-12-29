@@ -804,6 +804,17 @@
           "description": "Working directory, e.g. a git worktree path. Defaults to the project root.",
           "type": "string"
         },
+        "effort": {
+          "description": "Reasoning effort override. Codex accepts low, medium, high and xhigh; Claude also accepts max.",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
+          "type": "string"
+        },
         "extra_args": {
           "description": "Extra CLI arguments.",
           "items": {

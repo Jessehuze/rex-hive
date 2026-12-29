@@ -176,7 +176,8 @@ describe("hive crew-restore", { skip: hasTmux ? false : "tmux is not installed" 
     assert.match(readFileSync(claude.argvLog, "utf8"), /--effort\nhigh/);
     assert.match(readFileSync(claude.envLog, "utf8"), new RegExp(`actor=${before[0].actor_id}`));
     assert.match(readFileSync(codex.argvLog, "utf8"), /resume\ncodex-session-nonce/);
-    assert.match(readFileSync(codex.argvLog, "utf8"), /model_reasoning_effort=high/);
+    assert.doesNotMatch(readFileSync(codex.argvLog, "utf8"), /model_reasoning_effort=high/);
+    assert.match(readFileSync(join(codexHomeDir(before[1].codex_home), "config.toml"), "utf8"), /^model_reasoning_effort = "high"$/m);
     assert.match(readFileSync(codex.envLog, "utf8"), new RegExp(`home=${codexHomeDir(before[1].codex_home)}`));
 
     const second = await runCli(["crew-restore", "--json"], {

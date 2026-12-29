@@ -164,9 +164,9 @@ describe("agent_fork", NEEDS_TMUX, () => {
     assert.equal(existsSync(join(dirs.dataDir, `worker-${nextId}-hooks.json`)), false);
   });
 
-  it("fork uses the interactive Codex fork command with an isolated seeded home", async () => {
+  it("a fork keeps its source's effort", async () => {
     const parentName = "codex-source";
-    await mcp.call("agent_spawn", { name: parentName, command: fakeCodex, model: "gpt-6.1-sol" });
+    await mcp.call("agent_spawn", { name: parentName, command: fakeCodex, model: "gpt-6.1-sol", effort: "medium" });
     const parentLive = await liveAgentRow(mcp, parentName);
     const parent = db.prepare("SELECT * FROM agents WHERE id = ?").get(parentLive.agent_id);
     const sourceSessionId = randomUUID();
@@ -190,7 +190,7 @@ describe("agent_fork", NEEDS_TMUX, () => {
     );
     assert.equal(db.prepare("SELECT COUNT(*) AS n FROM agents WHERE project_id = ?").get(projectId).n, beforeInvalidOverride);
 
-    const receipt = await mcp.call("agent_fork", { agent_id: parent.id, name: "codex-child", cwd: altCwd });
+    const receipt = await mcp.call("agent_fork", { agent_id: parent.id, name: "codex-child", cwd: altCwd, effort: "high", read_only: true });
     const child = db.prepare("SELECT * FROM agents WHERE id = ?").get(receipt.agent_id);
     const childHome = join(dirs.dataDir, "codex-homes", child.codex_home);
     const childTranscript = child.transcript_path;
@@ -211,10 +211,36 @@ describe("agent_fork", NEEDS_TMUX, () => {
     assert.equal(hash(childTranscript) !== sourceHash, true);
     assert.equal(readlinkSync(join(childHome, "auth.json")), join(dirs.tmp, ".codex", "auth.json"));
     const childConfig = readFileSync(join(childHome, "config.toml"), "utf8");
+    assert.match(childConfig, /^model_reasoning_effort = "high"$/m);
+    assert.doesNotMatch(child.command, /model_reasoning_effort=/);
+    assert.match(child.command, /--sandbox read-only --ask-for-approval never/);
+    assert.doesNotMatch(child.command, /approval_policy=/);
+    assert.match(childConfig, /^default_tools_approval_mode = "approve"$/m);
+    assert.deepEqual(JSON.parse(child.extra_args), { args: ["-c", "model_reasoning_effort=high"], read_only: true });
     assert.ok(childConfig.includes(`HIVE_AGENT_ID = "${child.actor_id}"`));
     assert.equal(childConfig.includes(`HIVE_AGENT_ID = "${parent.actor_id}"`), false);
     assert.equal(lstatSync(join(childHome, "sessions", ...dateParts, `rollout-${sourceSessionId}.jsonl`)).isSymbolicLink(), false);
     assert.match(receipt.permission_note, /permission grants are not copied/);
+
+    const writableOutput = join(dirs.tmp, "fork-writable-output");
+    mkdirSync(writableOutput, { recursive: true });
+    db.prepare("UPDATE agents SET extra_args = ? WHERE id = ?").run(
+      JSON.stringify({ args: ["-c", "model_reasoning_effort=medium"], read_only: true, writable_paths: [realpathSync(writableOutput)] }),
+      parent.id,
+    );
+    const inherited = await mcp.call("agent_fork", { agent_id: parent.id, name: "codex-inherited-effort-child", cwd: altCwd });
+    const inheritedRow = db.prepare("SELECT * FROM agents WHERE id = ?").get(inherited.agent_id);
+    const inheritedConfig = readFileSync(join(dirs.dataDir, "codex-homes", inheritedRow.codex_home, "config.toml"), "utf8");
+    assert.match(inheritedConfig, /^model_reasoning_effort = "medium"$/m);
+    assert.match(inheritedRow.command, /--ask-for-approval never/);
+    assert.doesNotMatch(inheritedRow.command, /approval_policy=/);
+    assert.doesNotMatch(inheritedRow.command, /--sandbox read-only/);
+    assert.match(inheritedConfig, /^default_permissions = "hive-read-only"$/m);
+    assert.deepEqual(JSON.parse(inheritedRow.extra_args), {
+      args: ["-c", "model_reasoning_effort=medium"],
+      read_only: true,
+      writable_paths: [realpathSync(writableOutput)],
+    });
   });
 
   it("closing a forked Codex child leaves the source row and home usable", async () => {

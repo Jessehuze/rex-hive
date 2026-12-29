@@ -118,7 +118,7 @@ it("an ordinary worker caller can still spawn", gate, async () => {
 
 for (const harness of ["claude", "codex"]) {
   it(harness === "codex"
-    ? "Codex read-only spawn without writable_paths preserves today's config and argv through resume"
+    ? "a read-only codex worker uses the approval flag"
     : "Claude read-only restrictions survive park/resume and status reports the stored mode", gate, async () => {
     rmSync(argvFile, { force: true });
     const receipt = await mcp.call("agent_spawn", { name: `sealed-${harness}`, command: join(bin, harness), read_only: true });
@@ -136,7 +136,7 @@ for (const harness of ["claude", "codex"]) {
     }
     const initialConfigBytes = harness === "codex" ? readFileSync(join(receipt.codex_home, "config.toml"), "utf8") : null;
     if (harness === "codex") {
-      assert.deepEqual(args, ["--dangerously-bypass-hook-trust", "--sandbox", "read-only", "-c", 'approval_policy="never"']);
+      assert.deepEqual(args, ["--dangerously-bypass-hook-trust", "--sandbox", "read-only", "--ask-for-approval", "never"]);
       const withoutBrief = initialConfigBytes.replace(/^developer_instructions = """\n[\s\S]*?"""/, 'developer_instructions = """<brief>"""');
       const expectedConfig = [
         'developer_instructions = """<brief>"""',
@@ -168,7 +168,8 @@ for (const harness of ["claude", "codex"]) {
         assert.equal(args[args.indexOf("--sandbox") + 1], "read-only");
         assert.equal(args.includes("--dangerously-bypass-approvals-and-sandbox"), false);
         assert.equal(args.includes("--add-dir"), false);
-        assert.equal(args[args.indexOf("-c") + 1], 'approval_policy="never"');
+        assert.equal(args[args.indexOf("--ask-for-approval") + 1], "never");
+        assert.equal(args.includes('approval_policy="never"'), false);
         assert.equal(parseToml(readFileSync(join(receipt.codex_home, "config.toml"), "utf8")).mcp_servers.hive.default_tools_approval_mode, "approve");
       } else {
         const settings = JSON.parse(readFileSync(args[args.indexOf("--settings") + 1], "utf8"));
@@ -208,18 +209,21 @@ for (const harness of ["claude", "codex"]) {
   it(`${harness} read-only planning seat accepts effort arguments and preserves them on resume`, gate, async () => {
     rmSync(argvFile, { force: true });
     const effortArgs = harness === "codex" ? ["-c", "model_reasoning_effort=medium"] : ["--effort", "medium"];
-    const receipt = await mcp.call("agent_spawn", { name: `planner-${harness}`, command: join(bin, harness), model: harness === "codex" ? "gpt-6-sol" : "sonnet", read_only: true, extra_args: effortArgs });
+    const receipt = await mcp.call("agent_spawn", { name: `planner-${harness}`, command: join(bin, harness), model: harness === "codex" ? "gpt-6-sol" : "sonnet", effort: "medium", read_only: true, extra_args: effortArgs });
     let args = await argv();
     const check = () => {
-      const valueIndex = args.indexOf(effortArgs[1]);
-      assert.ok(valueIndex > 0);
-      assert.equal(args[valueIndex - 1], effortArgs[0]);
       if (harness === "codex") {
         assert.equal(args[args.indexOf("--sandbox") + 1], "read-only");
-        assert.ok(args.includes('approval_policy="never"'));
+        assert.equal(args[args.indexOf("--ask-for-approval") + 1], "never");
+        assert.equal(args.includes('approval_policy="never"'), false);
+        assert.equal(args.includes("model_reasoning_effort=medium"), false);
+        assert.equal(parseToml(readFileSync(join(receipt.codex_home, "config.toml"), "utf8")).model_reasoning_effort, "medium");
         assert.equal(args.includes("--dangerously-bypass-approvals-and-sandbox"), false);
         assert.equal(args.includes("--add-dir"), false);
       } else {
+        const valueIndex = args.indexOf(effortArgs[1]);
+        assert.ok(valueIndex > 0);
+        assert.equal(args[valueIndex - 1], effortArgs[0]);
         const settings = JSON.parse(readFileSync(args[args.indexOf("--settings") + 1], "utf8"));
         assert.deepEqual(settings.sandbox.filesystem.allowWrite, undefined);
         assert.deepEqual(settings.sandbox.filesystem.denyWrite, [
@@ -251,7 +255,7 @@ for (const harness of ["claude", "codex"]) {
     assert.equal(row.extra_args, '["--example"]');
     assert.equal((await mcp.call("agent_status", { agent_id: receipt.agent_id })).read_only, false);
     if (harness === "codex") {
-      assert.deepEqual(args, ["--model", "test-model", "--dangerously-bypass-hook-trust", "--dangerously-bypass-approvals-and-sandbox", "--add-dir", join(dirs.projectDir, ".git"), "--example"]);
+      assert.deepEqual(args, ["--model", "test-model", "--dangerously-bypass-hook-trust", "--dangerously-bypass-approvals-and-sandbox", "--example"]);
       assert.equal(parseToml(readFileSync(join(receipt.codex_home, "config.toml"), "utf8")).mcp_servers.hive.default_tools_approval_mode, "approve");
     } else {
       assert.deepEqual(args, ["--model", "test-model", "--name", "ordinary-claude", "--settings", join(dirs.dataDir, `worker-${receipt.agent_id}-hooks.json`), "--append-system-prompt-file", join(dirs.dataDir, "briefs", `agent-${receipt.agent_id}.md`), "--session-id", row.session_id, "--example"]);
@@ -329,7 +333,7 @@ it("Codex agent_spawn stores and resumes the canonical writable permission profi
   const listed = await mcp.call("agent_list");
   assert.deepEqual(listed.agents.find((agent) => agent.agent_id === receipt.agent_id).writable_paths, [canonical]);
   let args = await argv();
-  assert.deepEqual(args, ["--dangerously-bypass-hook-trust", "-c", 'approval_policy="never"']);
+  assert.deepEqual(args, ["--dangerously-bypass-hook-trust", "--ask-for-approval", "never"]);
   assert.equal(args.includes("--sandbox"), false);
   assert.equal(args.includes("--add-dir"), false);
   let configBytes = readFileSync(join(codexHomeDir(db.prepare("SELECT codex_home FROM agents WHERE id = ?").get(receipt.agent_id).codex_home), "config.toml"), "utf8");
@@ -351,7 +355,8 @@ it("Codex agent_spawn stores and resumes the canonical writable permission profi
   assert.ok(args.includes("resume"));
   assert.equal(args.includes("--sandbox"), false);
   assert.equal(args.includes("--add-dir"), false);
-  assert.ok(args.includes('approval_policy="never"'));
+  assert.equal(args[args.indexOf("--ask-for-approval") + 1], "never");
+  assert.equal(args.includes('approval_policy="never"'), false);
   assert.equal(readFileSync(configPath, "utf8"), configBytes);
   assert.deepEqual((await mcp.call("agent_status", { agent_id: receipt.agent_id })).writable_paths, [canonical]);
   await mcp.call("agent_close", { agent_id: receipt.agent_id });
@@ -373,7 +378,7 @@ it("Claude hook files add only canonical allowWrite roots when explicitly config
   rmSync(readOnlyTmpDir(id), { recursive: true, force: true });
 });
 
-it("read-only refuses unknown harnesses, permission overrides and unknown input keys before spawning", gate, async () => {
+it("read-only still refuses any other override", gate, async () => {
   for (const input of [
     { command: "/bin/sh" },
     { command: "claude --dangerously-skip-permissions" },
@@ -383,6 +388,7 @@ it("read-only refuses unknown harnesses, permission overrides and unknown input 
     { command: join(bin, "codex"), extra_args: ["--dangerously-bypass-approvals-and-sandbox"] },
     { command: join(bin, "codex"), extra_args: ["-c", "model_reasoning_effort=medium", "--dangerously-bypass-approvals-and-sandbox"] },
     { command: join(bin, "codex"), extra_args: ["-c", "model_reasoning_effort=max"] },
+    { command: join(bin, "codex"), extra_args: ["--config", "model_reasoning_effort=medium"] },
     { command: join(bin, "claude"), extra_args: ["--dangerously-skip-permissions"] },
     { command: join(bin, "claude"), extra_args: ["--effort"] },
     { command: join(bin, "claude"), extra_args: ["--effort", "medium", "--settings", "override.json"] },
@@ -396,10 +402,11 @@ it("codex's default launch argv remains byte-identical when readOnly is false", 
   assert.deepEqual(codexLaunchArgs(dirs.projectDir), codexLaunchArgs(dirs.projectDir, false));
 });
 
-it("Codex read-only launch without writable paths keeps today's sandbox argv", () => {
+it("Codex launch arguments omit --add-dir in every permission mode", () => {
   const args = codexLaunchArgs(dirs.projectDir, true);
-  assert.deepEqual(args, ["--dangerously-bypass-hook-trust", "--sandbox", "read-only", "-c", 'approval_policy="never"']);
-  assert.ok(codexLaunchArgs(dirs.projectDir).includes("--add-dir"));
+  assert.deepEqual(args, ["--dangerously-bypass-hook-trust", "--sandbox", "read-only", "--ask-for-approval", "never"]);
+  assert.equal(codexLaunchArgs(dirs.projectDir).includes("--add-dir"), false);
+  assert.equal(codexLaunchArgs(dirs.projectDir, true, [dirs.tmp]).includes("--add-dir"), false);
 });
 
 it("a read-only worker outside git denies only its real cwd", () => {
@@ -452,4 +459,14 @@ it("Claude resume refuses a missing stored writable path before recreating hooks
   assert.equal(readFileSync(hooksPath, "utf8"), hooksBytes);
   assert.equal(existsSync(argvFile), false);
   assert.equal(row.name, "resume-missing-output");
+});
+
+it("agent_spawn maps Claude's dedicated max effort input to --effort and stores its legacy form", gate, async () => {
+  rmSync(argvFile, { force: true });
+  const receipt = await mcp.call("agent_spawn", { name: "claude-effort-max", command: join(bin, "claude"), effort: "max" });
+  const args = await argv();
+  const effortIndex = args.indexOf("--effort");
+  assert.notEqual(effortIndex, -1);
+  assert.equal(args[effortIndex + 1], "max");
+  assert.deepEqual(JSON.parse(db.prepare("SELECT extra_args FROM agents WHERE id = ?").get(receipt.agent_id).extra_args), ["--effort", "max"]);
 });
