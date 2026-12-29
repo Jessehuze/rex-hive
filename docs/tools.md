@@ -93,6 +93,8 @@ Conventions borrowed from tools that got this right:
 
 `agent_fork(agent_id, name, ...)` requires a numeric source worker id and a new child name. The child inherits the source cwd, model, effort and read-only mode unless you override them. Hive creates a fresh actor, brief and session, records the source agent and session in the child row, and sends no assignment. Pass `todo_id` explicitly; Hive never copies the source todo link and makes no promise about harness todos or tasks. Hive does not copy the source worktree. Claude process-scoped permission grants are not copied, so approve them again if the child asks.
 
+Codex forks must use the source worker's directory. If you need a Codex worker in another directory, use `agent_spawn` there with a handoff pad.
+
 Codex forks use the interactive `codex -C <cwd> fork <source-session-id>` command. Hive reads the source's completed rollout into the child's fresh `CODEX_HOME` and discovers the new rollout by its `session_meta.forked_from_id`; it never shares the source home or links the writable sessions directory. A running or parked Codex source needs its recorded home and rollout. Closing a Codex worker reaps that home, so a closed Codex session cannot be forked. A closed Claude worker can be forked while its transcript remains readable. `agent_status` and `agent_list` show `forked_from_agent_id` and `forked_from_session_id` for each child.
 
 ## Read-only workers

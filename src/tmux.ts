@@ -485,6 +485,19 @@ export function paneProcessExited(target: string): boolean | null {
   }
 }
 
+export function paneServerState(target: string): { serverPid: string; dead: boolean } | null {
+  if (!isPaneTarget(target) || untrustedTmuxServer()) return null;
+  try {
+    const rows = tmux("list-panes", "-t", target, "-F", "#{pid} #{pane_id} #{pane_dead}")
+      .split("\n").map((line) => line.split(" "));
+    const match = rows.find(([, id]) => id === target);
+    return match && /^\d+$/.test(match[0]) && /^[01]$/.test(match[2])
+      ? { serverPid: match[0], dead: match[2] === "1" } : null;
+  } catch {
+    return null;
+  }
+}
+
 export interface AliveSnapshot {
   panes: Set<string>;
   windows: Set<string>;

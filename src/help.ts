@@ -181,6 +181,8 @@ runbook (fork it first), not a pad write.`,
     or promise that harness todos or tasks copy. Claude process-scoped grants
     need approval again. A Codex child gets a fresh home seeded with the
     source rollout; a closed Codex worker whose home was reaped cannot fork.
+    A Codex fork must stay in the source directory; for another directory,
+    spawn a new Codex worker there with a handoff pad.
   agent_send(name|agent_id, text?, keys?, submit?, wait_ms?) — type into the
     worker's terminal. Multi-line text pastes safely; keys sends tmux key
     names like Escape or C-c. wait_ms returns the terminal tail after.
