@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   realpathSync,
   renameSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   unlinkSync,
@@ -17,12 +18,15 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+import { parse as parseToml } from "smol-toml";
 import { assertScratchStore, isolateTmux, McpClient } from "./helpers.mjs";
 
 const { cleanup } = isolateTmux("the codex rollout retention tests");
 const scratch = mkdtempSync(join(tmpdir(), "hive-codex-rollout-retention-"));
 const projectRoot = realpathSync(scratch);
 process.env.HIVE_DATA_DIR = join(scratch, "data");
+const authSource = join(scratch, "auth.json");
+writeFileSync(authSource, "{}\n");
 const originalKeepDays = process.env.HIVE_CODEX_ROLLOUT_KEEP_DAYS;
 delete process.env.HIVE_CODEX_ROLLOUT_KEEP_DAYS;
 await assertScratchStore();
@@ -35,9 +39,10 @@ after(() => {
 
 const { db, migrate } = await import("../dist/db.js");
 const { janitor } = await import("../dist/scheduler.js");
-const { codexHomeDir, codexRolloutsDir, codexRolloutKeepDays, reapExpiredCodexRollouts } = await import(
+const { codexHomeDir, codexRolloutsDir, codexRolloutKeepDays, ensureCodexHome, reapExpiredCodexRollouts } = await import(
   "../dist/codexHome.js"
 );
+const { resolveCodexRolloutRetention } = await import("../dist/globalConfig.js");
 migrate();
 
 const projectId = db.prepare("INSERT INTO projects (name, path) VALUES (?, ?) RETURNING id")
@@ -326,6 +331,159 @@ describe("codex rollout retention", () => {
       if (original === undefined) delete process.env.HIVE_CODEX_ROLLOUT_KEEP_DAYS;
       else process.env.HIVE_CODEX_ROLLOUT_KEEP_DAYS = original;
     }
+  });
+
+  it("the global key wins over the variable", () => {
+    const config = join(process.env.HIVE_DATA_DIR, "hive.yml");
+    const original = process.env.HIVE_CODEX_ROLLOUT_KEEP_DAYS;
+    try {
+      process.env.HIVE_CODEX_ROLLOUT_KEEP_DAYS = "3";
+      writeFileSync(config, "codex_rollout_keep_days: 90\n");
+      assert.equal(codexRolloutKeepDays(), 90);
+      writeFileSync(config, "codex_rollout_keep_days: 0\n");
+      assert.equal(codexRolloutKeepDays(), 0);
+      writeFileSync(config, "codex_rollout_keep_days: null\n");
+      assert.equal(codexRolloutKeepDays(), 3);
+      assert.deepEqual(resolveCodexRolloutRetention(), {
+        days: 3,
+        source: "env",
+        warnings: [
+          `${config}: Codex workers' servers do not see HIVE_CODEX_ROLLOUT_KEEP_DAYS; set codex_rollout_keep_days here.`,
+        ],
+      });
+
+      for (const value of ["-1", "1.5", "90 days", "[90]", "9007199254740992"]) {
+        writeFileSync(config, `codex_rollout_keep_days: ${value}\n`);
+        assert.equal(codexRolloutKeepDays(), 0, `invalid key ${value} must disable deletion`);
+        assert.match(resolveCodexRolloutRetention().warnings[0] ?? "", /nothing is deleted until it is fixed/i);
+      }
+      writeFileSync(config, "codex_rollout_keep_days: [\n");
+      assert.equal(codexRolloutKeepDays(), 0, "invalid YAML must disable deletion");
+      assert.match(resolveCodexRolloutRetention().warnings[0] ?? "", /nothing is deleted until/i);
+      writeFileSync(config, "codex_rollout_keep_days: 90\n");
+      unlinkSync(config);
+      assert.equal(codexRolloutKeepDays(), 3);
+    } finally {
+      if (original === undefined) delete process.env.HIVE_CODEX_ROLLOUT_KEEP_DAYS;
+      else process.env.HIVE_CODEX_ROLLOUT_KEEP_DAYS = original;
+    }
+  });
+
+  it("a zero key keeps every archive", () => {
+    const config = join(process.env.HIVE_DATA_DIR, "hive.yml");
+    const archive = makeTree(seedKey("global-zero"), {
+      rootMtime: SWEEP_MS - 45 * 86400 * 1000,
+      fileMtime: SWEEP_MS - 45 * 86400 * 1000,
+    });
+    writeFileSync(config, "codex_rollout_keep_days: 0\n");
+    reapExpiredCodexRollouts(nextSweep());
+    assert.equal(existsSync(archive.root), true);
+  });
+
+  it("a null key falls back to the variable", () => {
+    const config = join(process.env.HIVE_DATA_DIR, "hive.yml");
+    const original = process.env.HIVE_CODEX_ROLLOUT_KEEP_DAYS;
+    try {
+      writeFileSync(config, "codex_rollout_keep_days: null\n");
+      process.env.HIVE_CODEX_ROLLOUT_KEEP_DAYS = "3";
+      assert.equal(codexRolloutKeepDays(), 3);
+    } finally {
+      if (original === undefined) delete process.env.HIVE_CODEX_ROLLOUT_KEEP_DAYS;
+      else process.env.HIVE_CODEX_ROLLOUT_KEEP_DAYS = original;
+    }
+  });
+
+  it("an invalid key deletes nothing", () => {
+    const config = join(process.env.HIVE_DATA_DIR, "hive.yml");
+    const archive = makeTree(seedKey("invalid-config"), {
+      rootMtime: SWEEP_MS - 45 * 86400 * 1000,
+      fileMtime: SWEEP_MS - 45 * 86400 * 1000,
+    });
+    for (const value of ["-1", "1.5", '"90 days"', "[90]"]) {
+      writeFileSync(config, `codex_rollout_keep_days: ${value}\n`);
+      assert.doesNotThrow(() => reapExpiredCodexRollouts(nextSweep()));
+      assert.equal(existsSync(archive.root), true, `invalid key ${value} must not delete the archive`);
+    }
+  });
+
+  it("an unreadable config deletes nothing", () => {
+    const config = join(process.env.HIVE_DATA_DIR, "hive.yml");
+    const archive = makeTree(seedKey("unreadable-config"), {
+      rootMtime: SWEEP_MS - 45 * 86400 * 1000,
+      fileMtime: SWEEP_MS - 45 * 86400 * 1000,
+    });
+    writeFileSync(config, "codex_rollout_keep_days: 90\n");
+    const backup = join(scratch, "hive-yml-backup");
+    renameSync(config, backup);
+    mkdirSync(config);
+    try {
+      assert.doesNotThrow(() => reapExpiredCodexRollouts(nextSweep()));
+      assert.equal(existsSync(archive.root), true);
+    } finally {
+      rmSync(config, { recursive: true, force: true });
+      renameSync(backup, config);
+    }
+  });
+
+  it("a sweep reads the key again each time", () => {
+    const config = join(process.env.HIVE_DATA_DIR, "hive.yml");
+    const archive = makeTree(seedKey("live-global-key"), {
+      rootMtime: SWEEP_MS - 45 * 86400 * 1000,
+      fileMtime: SWEEP_MS - 45 * 86400 * 1000,
+    });
+    writeFileSync(config, "codex_rollout_keep_days: 90\n");
+    reapExpiredCodexRollouts(nextSweep());
+    assert.equal(existsSync(archive.root), true);
+    writeFileSync(config, "codex_rollout_keep_days: 30\n");
+    reapExpiredCodexRollouts(nextSweep());
+    assert.equal(existsSync(archive.root), false);
+  });
+
+  it("a codex worker's server honours the key", async () => {
+    const runServer = async (key, keepDays) => {
+      const dataDir = join(scratch, `server-${key}`);
+      mkdirSync(dataDir, { recursive: true });
+      writeFileSync(join(dataDir, "hive.yml"), keepDays === undefined ? "dashboard: false\n" : `codex_rollout_keep_days: ${keepDays}\n`);
+      const makeArchive = (archiveKey, ageDays) => {
+        const archive = join(dataDir, "codex-rollouts", archiveKey, "2026", "12", "rollout.jsonl");
+        mkdirSync(join(archive, ".."), { recursive: true });
+        writeFileSync(archive, "{}\n");
+        const old = Date.now() - ageDays * 86400 * 1000;
+        setMtime(archive, old);
+        setMtime(join(archive, ".."), old);
+        setMtime(join(archive, "../.."), old);
+        setMtime(join(archive, "../../.."), old);
+        return join(dataDir, "codex-rollouts", archiveKey);
+      };
+      const archive45day = makeArchive(`${key}-45-day`, 45);
+      const archive120day = makeArchive(`${key}-120-day`, 120);
+      const homeKey = `generated-${key}`;
+      ensureCodexHome({
+        key: homeKey,
+        actorId: `actor:${key}`,
+        serverEnv: { HIVE_DATA_DIR: dataDir, HIVE_AUTO_ATTACH: "0", HIVE_SCHEDULER_INTERVAL_MS: "20" },
+        cwd: projectRoot,
+        brief: "generated config retention test",
+        authSource,
+        realConfigSource: join(scratch, "absent-config.toml"),
+      });
+      const generated = parseToml(readFileSync(join(codexHomeDir(homeKey), "config.toml"), "utf8"));
+      assert.equal(Object.hasOwn(generated.mcp_servers.hive.env, "HIVE_CODEX_ROLLOUT_KEEP_DAYS"), false);
+      const mcp = new McpClient({ cwd: projectRoot, dataDir, env: generated.mcp_servers.hive.env });
+      await mcp.start();
+      try {
+        const deadline = Date.now() + 4000;
+        while (Date.now() < deadline && existsSync(archive120day)) {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        }
+      } finally {
+        await mcp.close();
+      }
+      assert.equal(existsSync(archive120day), false, "the server must sweep the 120-day sentinel");
+      assert.equal(existsSync(archive45day), keepDays !== undefined, `global key ${keepDays} must control a 45-day archive`);
+    };
+    await runServer("global-90", 90);
+    await runServer("built-in", undefined);
   });
 
   it("rollout retention runs at most once per hour", () => {

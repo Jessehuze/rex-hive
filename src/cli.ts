@@ -244,6 +244,7 @@ import { handoffStatusSegment } from "./leadHandoff.js";
 import { cmdLeadHandoff, runHandoffGrace, runHandoffStart } from "./leadHandoffCli.js";
 import { harnessFor, hasTranscriptSignal, paneClassifierFor, transcriptDirFor } from "./harnesses.js";
 import { codexHomeDir, codexInstructionsPhrase, ensureCodexHome, reapCodexHome } from "./codexHome.js";
+import { resolveCodexRolloutRetention } from "./globalConfig.js";
 import { FIRST_MESSAGE_SHA_ENV, firstMessageDigest } from "./firstMessage.js";
 import {
   ageSecondsSince,
@@ -3102,6 +3103,14 @@ function reportEffectiveConfig(loaded: ResolvedHiveConfig): void {
         ? `${autoAttach} (set with \`hive setup --auto-attach\`; source: global)`
         : `${autoAttach} (default; set with \`hive setup --auto-attach\`; source: built-in)`,
   );
+  const retention = resolveCodexRolloutRetention();
+  const retentionPeriod = retention.days === null
+    ? "disabled, nothing is being deleted"
+    : retention.days === 0
+      ? "archives are kept forever"
+      : `${retention.days} days`;
+  info("Codex rollout retention", `${retentionPeriod} (source: ${retention.source})`);
+  for (const warning of retention.warnings) warn("Codex rollout retention", warning);
 }
 
 function cmdDoctor(argv: string[]): void {

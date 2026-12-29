@@ -420,6 +420,9 @@ function applyLayer(
   for (const key of ["attach", "autoAttach"] as const) {
     if (source === "project" && has(key)) warn(`${key} is global-only; ignoring it in project hive.yml.`);
   }
+  if (source === "project" && has("codex_rollout_keep_days")) {
+    warn("codex_rollout_keep_days is global-only; ignoring it in project hive.yml.");
+  }
   if (has("review_tags")) warn("review_tags is no longer used by hive; remove it from hive.yml.");
 }
 

@@ -14,7 +14,7 @@ Environment variables, mostly for advanced or automated setups. Everyday use nee
 | `HIVE_EDITOR` | External editor for `hive pad <name> --edit` |
 | `HIVE_NO_UPDATE_CHECK` | Set to `1` to disable npm update checks from `hive --version --check`, `hive doctor`, and `hive upgrade` (upgrade then refuses to install) |
 | `HIVE_BACKUP_KEEP_LAST`, `HIVE_BACKUP_KEEP_DAILY_DAYS`, `HIVE_BACKUP_STALE_DAYS` | Snapshot retention and staleness tuning |
-| `HIVE_CODEX_ROLLOUT_KEEP_DAYS` | Days to retain archived Codex rollouts. Default `30`; `0` keeps them forever |
+| `HIVE_CODEX_ROLLOUT_KEEP_DAYS` | Legacy fallback for archived Codex rollout retention when the global key is absent or `null`. Codex worker servers do not receive this variable. Default `30`; `0` keeps them forever |
 
 ## Global defaults
 
@@ -25,6 +25,7 @@ Environment variables, mostly for advanced or automated setups. Everyday use nee
 lead: claude --model sonnet
 dashboard: true
 agents: [claude, codex]
+codex_rollout_keep_days: 90
 vars:
   repo: acme/service
   check: npm run lint && npm run build
@@ -41,6 +42,8 @@ vars:
 ```
 
 The project lead, dashboard setting, and agents list replace their global values. The `vars` map merges by key, so the project replaces `repo`, keeps the global `check`, and adds `ticket`. `hive doctor` shows each effective value and its source, for example `config lead: "claude --model opus" (source: project)`, `config dashboard: false (source: project)`, and `config vars.check: "npm run lint && npm run build" (source: global)`. It lists each `vars.<key>` separately; a removed inherited var appears as `null` with the source that removed it.
+
+`codex_rollout_keep_days` is a global-only key because archived rollouts belong to the data store, not one project. Set it to a non-negative safe integer. `0` keeps every archive. If the key is absent or `null`, hive uses `HIVE_CODEX_ROLLOUT_KEEP_DAYS` when it is a valid non-negative integer, then falls back to `30`. An invalid key or an unreadable or invalid global `hive.yml` stops rollout deletion until you fix the file. Hive reads this setting at each hourly sweep, so a change reaches running servers built with this behavior on their next sweep. Restart older hive servers after upgrading; an older build still uses its own environment value or the 30-day default. `hive doctor` reports the effective period and source, and warns when an environment-only value will not reach Codex workers.
 
 For scalar and list keys, an absent project key inherits the global value and an explicit project value replaces it. An explicit `null` clears nullable values such as `lead`, `placement`, `layout`, `profile`, `context_checkpoint_percent`, and `lead_branches` back to their built-in behavior. `hive doctor` prints the null sentinel and its source; it does not print the consumer's fallback value:
 

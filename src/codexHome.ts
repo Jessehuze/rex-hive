@@ -23,6 +23,7 @@ import { hookEntry } from "./hooks.js";
 import { harnessFor } from "./harnesses.js";
 import { shellQuote } from "./tmux.js";
 import { stableInterpreter } from "./dispatcher.js";
+import { resolveCodexRolloutRetention } from "./globalConfig.js";
 import type { AgentRow } from "./agentRecords.js";
 export interface CodexHomeInput {
   key: string;
@@ -540,10 +541,7 @@ const ROLLOUT_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 let lastRolloutSweepAt = Number.NEGATIVE_INFINITY;
 
 export function codexRolloutKeepDays(): number {
-  const raw = process.env.HIVE_CODEX_ROLLOUT_KEEP_DAYS;
-  if (raw === undefined || !/^[0-9]+$/.test(raw)) return 30;
-  const days = Number(raw);
-  return Number.isSafeInteger(days) ? days : 30;
+  return resolveCodexRolloutRetention().days ?? 0;
 }
 
 function latestTreeMtime(path: string): number | null {
