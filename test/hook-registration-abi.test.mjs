@@ -13,6 +13,7 @@ import {
   scratchDirs,
   writeScratchAddon,
 } from "./helpers.mjs";
+import { withHomebrewNode } from "./homebrew-node-fixture.mjs";
 
 const { cleanup: cleanupTmux } = isolateTmux("the hook registration ABI tests");
 after(() => cleanupTmux());
@@ -38,6 +39,8 @@ const ABI_FAILURE = /^hive: cannot run under this Node\.$/m;
 const { db, migrate } = await import("../dist/db.js");
 const { ensureHooksFile, ensureWorkerHooksFile } = await import("../dist/hooks.js");
 const { shellQuote } = await import("../dist/tmux.js");
+const { stableInterpreter } = await import("../dist/dispatcher.js");
+const PINNED_NODE = stableInterpreter();
 migrate();
 
 const project = db
@@ -85,7 +88,7 @@ describe("the generated hook commands carry an absolute interpreter", () => {
     const { hooks } = enabled;
     assert.equal(hooks.PostToolUse.length, 1);
     assert.equal(hooks.PostToolUse[0].hooks[0].type, "command");
-    assert.ok(hooks.PostToolUse[0].hooks[0].command.startsWith(`${shellQuote(process.execPath)} `));
+    assert.ok(hooks.PostToolUse[0].hooks[0].command.startsWith(`${shellQuote(PINNED_NODE)} `));
     assert.match(hooks.PostToolUse[0].hooks[0].command, /post_tool_use claude$/);
     const disabled = JSON.parse(readFileSync(ensureWorkerHooksFile(id, { includePostToolUse: false }), "utf8"));
     assert.equal(disabled.hooks.PostToolUse, undefined);
@@ -100,11 +103,20 @@ describe("the generated hook commands carry an absolute interpreter", () => {
       const command = settings.hooks[event][0].hooks[0].command;
 
       assert.ok(
-        command.startsWith(`${shellQuote(process.execPath)} `),
+        command.startsWith(`${shellQuote(PINNED_NODE)} `),
         `${event}: command should start with this interpreter, correctly quoted for sh: ${command}`,
       );
       assert.ok(!command.startsWith("node "), `${event}: command must not start with a bare "node ": ${command}`);
     }
+  });
+
+  it("writes Claude hook commands with the stable path for a Cellar Node", async () => {
+    await withHomebrewNode(({ stable }) => {
+      const settings = JSON.parse(readFileSync(ensureHooksFile(), "utf8"));
+      for (const event of ["Stop", "UserPromptSubmit", "Notification"]) {
+        assert.ok(settings.hooks[event][0].hooks[0].command.startsWith(`${shellQuote(stable)} `));
+      }
+    });
   });
 });
 

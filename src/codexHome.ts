@@ -22,6 +22,7 @@ import { db } from "./db.js";
 import { hookEntry } from "./hooks.js";
 import { harnessFor } from "./harnesses.js";
 import { shellQuote } from "./tmux.js";
+import { stableInterpreter } from "./dispatcher.js";
 import type { AgentRow } from "./agentRecords.js";
 export interface CodexHomeInput {
   key: string;
@@ -283,7 +284,7 @@ function tomlEscape(s: string, { allowLiteralNewline }: { allowLiteralNewline: b
 // environments hookEntry already warns about.
 function kickoffHookEntry(): { hooks: { type: string; command: string }[] } {
   const kickoffScript = join(dirname(fileURLToPath(import.meta.url)), "kickoff.js");
-  const node = shellQuote(process.execPath);
+  const node = shellQuote(stableInterpreter());
   return { hooks: [{ type: "command", command: `${node} ${shellQuote(kickoffScript)} --codex` }] };
 }
 
@@ -519,7 +520,7 @@ export function ensureCodexHome(
     configToml({
       developerInstructions,
       projectRoot,
-      nodeBin: process.execPath,
+      nodeBin: stableInterpreter(),
       indexJs,
       serverEnv: { ...input.serverEnv, HIVE_AGENT_ID: input.actorId },
       statusLine,

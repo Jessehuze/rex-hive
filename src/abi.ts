@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { cliPath, dispatcherPath, readDispatcher, repinCommand } from "./dispatcher.js";
+import { cliPath, dispatcherPath, readDispatcher, repinCommand, sameInterpreter } from "./dispatcher.js";
 
 const requireFromHere = createRequire(import.meta.url);
 
@@ -214,7 +214,7 @@ export function abiFixLines(status: AbiStatus, pinned?: string | null): string[]
 
 function workingInterpreterFromDispatcher(): string | null {
   const node = readDispatcher(dispatcherPath())?.node;
-  return node && node !== process.execPath && existsSync(node) ? node : null;
+  return node && !sameInterpreter(node, process.execPath) && existsSync(node) ? node : null;
 }
 
 function prunedPinLines(): string[] {

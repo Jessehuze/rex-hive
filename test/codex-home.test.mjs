@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { parse as parseRawToml } from "smol-toml";
 import { scratchGit } from "./helpers.mjs";
+import { withHomebrewNode } from "./homebrew-node-fixture.mjs";
 
 const parseToml = (text) => plainTomlTables(parseRawToml(text));
 const plainTomlTables = (value) => {
@@ -34,6 +35,8 @@ const { codexHomeDir, codexRolloutsDir, ensureCodexHome, preserveCodexRollouts, 
   "../dist/codexHome.js"
 );
 const { hookEntry } = await import("../dist/hooks.js");
+const { stableInterpreter } = await import("../dist/dispatcher.js");
+const PINNED_NODE = stableInterpreter();
 
 const fakeAuth = join(scratch, "fake-auth.json");
 writeFileSync(fakeAuth, JSON.stringify({ tokens: "not real" }));
@@ -65,6 +68,25 @@ try {
 }
 
 describe("ensureCodexHome writes a real, self-contained per-worker home", () => {
+  it("writes the stable Homebrew path into a Codex SessionStart hook", async () => {
+    await withHomebrewNode(({ stable }) => {
+      const key = `homebrew-${counter}`;
+      const { hooksWired } = build({ key, lead: true });
+      const hooks = JSON.parse(readFileSync(join(codexHomeDir(key), "hooks.json"), "utf8"));
+      assert.ok(hooksWired.length > 0);
+      assert.ok(hooks.hooks.SessionStart[0].hooks[0].command.startsWith(`${stable} `), hooks.hooks.SessionStart[0].hooks[0].command);
+    });
+  });
+
+  it("writes the stable Homebrew path into the Codex MCP server command", async () => {
+    await withHomebrewNode(({ stable }) => {
+      const key = `homebrew-${counter}`;
+      build({ key });
+      const config = parseToml(readFileSync(join(codexHomeDir(key), "config.toml"), "utf8"));
+      assert.equal(config.mcp_servers.hive.command, stable);
+    });
+  });
+
   it("keeps read-only config.toml and argv byte-identical when writable paths are omitted", () => {
     const key = `worker-${counter}`;
     const { extraArgs } = build({ key, readOnly: true, realConfigSource: join(scratch, "absent-config.toml") });
@@ -77,7 +99,7 @@ describe("ensureCodexHome writes a real, self-contained per-worker home", () => 
       "",
       "[mcp_servers.hive]",
       'default_tools_approval_mode = "approve"',
-      `command = ${JSON.stringify(process.execPath)}`,
+      `command = ${JSON.stringify(PINNED_NODE)}`,
       `args = [${JSON.stringify(join(REPO_ROOT, "dist", "index.js"))}]`,
       "",
       "[mcp_servers.hive.env]",
@@ -317,7 +339,7 @@ describe("the generated config.toml is real, parseable TOML (the H7 ordering tra
     };
     build({ key, actorId: "agent:777", serverEnv });
     const parsed = parseToml(readFileSync(join(codexHomeDir(key), "config.toml"), "utf8"));
-    assert.equal(parsed.mcp_servers.hive.command, process.execPath);
+    assert.equal(parsed.mcp_servers.hive.command, PINNED_NODE);
     assert.equal(parsed.mcp_servers.hive.args.length, 1);
     assert.ok(parsed.mcp_servers.hive.args[0].endsWith("index.js"));
     assert.deepEqual(parsed.mcp_servers.hive.env, serverEnv);

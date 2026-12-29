@@ -14,14 +14,14 @@ async function reexecUnderPinnedInterpreter() {
   const { checkAbi } = await import("../dist/abi.js");
   if (checkAbi().ok) return;
 
-  const { dispatcherPath, readDispatcher } = await import("../dist/dispatcher.js");
+  const { dispatcherPath, readDispatcher, sameInterpreter } = await import("../dist/dispatcher.js");
   const dispatcher = readDispatcher(dispatcherPath());
 
   const node = dispatcher?.node ?? null;
 
   if (!node) return;
 
-  if (node === process.execPath || !existsSync(node)) return;
+  if (sameInterpreter(node, process.execPath) || !existsSync(node)) return;
 
   const result = spawnSync(node, [fileURLToPath(import.meta.url), ...process.argv.slice(2)], {
     stdio: "inherit",

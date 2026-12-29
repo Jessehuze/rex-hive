@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSy
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { assertScratchStore, clearHiveEnv, isolateTmux, scratchDirs } from "./helpers.mjs";
+import { withHomebrewNode } from "./homebrew-node-fixture.mjs";
 
 const { cleanup } = isolateTmux("Claude context statusline");
 after(cleanup);
@@ -18,6 +19,8 @@ const { ensureHooksFile, ensureWorkerHooksFile } = await import("../dist/hooks.j
 const { effectiveClaudeStatusLine, recordClaudeWindowSize, statusLineEntry } = await import("../dist/statusline.js");
 const { claudeWindowPath, readContextFill } = await import("../dist/transcript.js");
 const { shellQuote } = await import("../dist/tmux.js");
+const { stableInterpreter } = await import("../dist/dispatcher.js");
+const PINNED_NODE = stableInterpreter();
 migrate();
 const project = db.prepare("INSERT INTO projects (name, path) VALUES (?, ?) RETURNING id").get("statusline", dirs.tmp).id;
 let seq = 0;
@@ -116,8 +119,16 @@ describe("Claude worker statusline bridge", () => {
   it("pins an absolute interpreter and works when PATH has no node", () => {
     const actor = "agent:pinned";
     const entry = statusLineEntry(null);
-    assert.ok(entry.command.startsWith(`${shellQuote(process.execPath)} `));
+    assert.ok(entry.command.startsWith(`${shellQuote(PINNED_NODE)} `));
     run(entry.command, actor, payload(1000000), { PATH: "/nonexistent" });
     assert.equal(readFileSync(claudeWindowPath(actor), "utf8"), "1000000\n");
+  });
+
+  it("writes the stable Homebrew path into a worker statusline command", async () => {
+    const row = worker();
+    await withHomebrewNode(({ stable }) => {
+      const generated = JSON.parse(readFileSync(ensureWorkerHooksFile(row.id, { includePostToolUse: false }), "utf8"));
+      assert.ok(generated.statusLine.command.startsWith(`${shellQuote(stable)} `));
+    });
   });
 });

@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { dataDir, db } from "./db.js";
 import { shellQuote } from "./tmux.js";
+import { stableInterpreter } from "./dispatcher.js";
 import type { ContextRecordKind } from "./transcript.js";
 import { effectiveClaudeStatusLine, statusLineEntry } from "./statusline.js";
 import { readOnlyBoundaryPaths } from "./writablePaths.js";
@@ -24,7 +25,7 @@ export function hookEntry(event: string, contextRecord?: ContextRecordKind): Hoo
       `hive: this process's own interpreter (${process.execPath}) no longer exists on disk; refusing to register worker-state hooks under a path that would start nothing.`,
     );
   }
-  const node = shellQuote(process.execPath);
+  const node = shellQuote(stableInterpreter());
   return { hooks: [{ type: "command", command: `${node} ${shellQuote(hookScript)} ${event}${contextRecord ? ` ${contextRecord}` : ""}` }] };
 }
 

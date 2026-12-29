@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, realpathSync, statSync } from "node:fs";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -11,6 +11,53 @@ export const dispatcherDir = (): string =>
 export const dispatcherPath = (): string => join(dispatcherDir(), "hive");
 export const cliPath = (): string => fileURLToPath(new URL("./cli.js", import.meta.url));
 
+export function stableInterpreter(execPath: string = process.execPath): string {
+  const match = /^(.*)\/Cellar\/([^/]+)\/[^/]+\/bin\/node$/.exec(execPath);
+  if (!match) return execPath;
+
+  let runningFile: string;
+  try {
+    runningFile = realpathSync(execPath);
+  } catch {
+    return execPath;
+  }
+
+  const prefix = match[1];
+  const formula = match[2];
+  for (const candidate of [join(prefix, "bin", "node"), join(prefix, "opt", formula, "bin", "node")]) {
+    try {
+      if (realpathSync(candidate) === runningFile) return candidate;
+    } catch {
+      // An absent Homebrew link is not a reason to replace the working interpreter path.
+    }
+  }
+  return execPath;
+}
+
+export function sameInterpreter(a: string, b: string): boolean {
+  try {
+    return realpathSync(a) === realpathSync(b);
+  } catch {
+    return a === b;
+  }
+}
+
+export function homebrewUpgradeReplacement(node: string): string | null {
+  if (!/\/Cellar\/[^/]+\/[^/]+\/bin\/node$/.test(node)) return null;
+  const replacement = stableInterpreter(node);
+  return replacement === node ? null : replacement;
+}
+
+function isStableHomebrewNode(node: string): boolean {
+  const cellarNode = /\/Cellar\/[^/]+\/[^/]+\/bin\/node$/;
+  if (cellarNode.test(node)) return false;
+  try {
+    return cellarNode.test(realpathSync(node));
+  } catch {
+    return false;
+  }
+}
+
 function shQuote(s: string): string {
   return `'${s.replace(/'/g, `'\\''`)}'`;
 }
@@ -20,6 +67,15 @@ export function repinCommand(node: string, cli: string): string {
 }
 
 export function dispatcherScript(node: string, cli: string): string {
+  return dispatcherScriptForCandidates(node, cli, [
+    "/opt/homebrew/bin/node",
+    "/usr/local/bin/node",
+    "/usr/bin/node",
+  ]);
+}
+
+export function dispatcherScriptForCandidates(node: string, cli: string, candidates: string[]): string {
+  const probe = join(dirname(cli), "abiProbe.js");
   return [
     "#!/bin/sh",
     DISPATCHER_MARKER,
@@ -27,6 +83,49 @@ export function dispatcherScript(node: string, cli: string): string {
     "# version manager resolving `node` per directory cannot land hive on a Node",
     "# better-sqlite3's addon refuses to load under.",
     `# Regenerate after every update: ${repinCommand(node, cli)}`,
+    `if [ ! -x ${shQuote(node)} ] || [ -d ${shQuote(node)} ] || [ ! -f ${shQuote(cli)} ]; then`,
+    `  if [ ! -f ${shQuote(cli)} ]; then`,
+    `    case ${shQuote(cli)} in`,
+    "      */node_modules/@cmgmyr/hive/*)",
+    `        printf 'hive: pinned hive cli is gone: %s. Repair with: npm install -g @cmgmyr/hive@latest; "$(command -v node)" "$(npm root -g)/@cmgmyr/hive/dist/cli.js" setup\\n' ${shQuote(cli)} >&2`,
+    "        ;;",
+    "      *)",
+    `        printf 'hive: pinned hive cli is gone: %s. Rebuild there with npm run build, or run setup from a checkout that exists: "<Node>" "<durable checkout>/dist/cli.js" setup\\n' ${shQuote(cli)} >&2`,
+    "        ;;",
+    "    esac",
+    "    exit 127",
+    "  fi",
+    `  probe=${shQuote(probe)}`,
+    "  working_node=",
+    "  try_node() {",
+    "    candidate=$1",
+    "    [ -n \"$candidate\" ] && [ -x \"$candidate\" ] && [ ! -d \"$candidate\" ] || return 1",
+    "    probe_result=$(\"$candidate\" \"$probe\" 2>/dev/null) || return 1",
+    "    case \"$probe_result\" in",
+    "      *'\"ok\":true'*) working_node=$candidate; return 0 ;;",
+    "      *) return 1 ;;",
+    "    esac",
+    "  }",
+    "  candidate=$(command -v node 2>/dev/null || true)",
+    "  if ! try_node \"$candidate\"; then",
+    `    for candidate in ${candidates.map(shQuote).join(" ") || "''"}; do`,
+    "      if try_node \"$candidate\"; then break; fi",
+    "    done",
+    "  fi",
+    "  shell_quote() {",
+    "    printf \"'\"",
+    "    printf '%s' \"$1\" | /usr/bin/sed \"s/'/'\\\\\\\\''/g\"",
+    "    printf \"'\"",
+    "  }",
+    "  if [ -z \"$working_node\" ]; then",
+    `    repair_node=$(shell_quote '<Node that can load the addon>')`,
+    `    repair_cli=$(shell_quote ${shQuote(cli)})`,
+    `    printf 'hive: pinned Node %s is unavailable; no Node could load the addon. Repair with: %s %s setup\\n' ${shQuote(node)} "$repair_node" "$repair_cli" >&2`,
+    "    exit 127",
+    "  fi",
+    `  printf 'hive: pinned Node %s is unavailable; using %s; re-pin with %s %s setup\\n' ${shQuote(node)} "$working_node" "$(shell_quote \"$working_node\")" "$(shell_quote ${shQuote(cli)})" >&2`,
+    `  exec "$working_node" ${shQuote(cli)} "$@"`,
+    "fi",
     `exec ${shQuote(node)} ${shQuote(cli)} "$@"`,
     "",
   ].join("\n");
@@ -134,6 +233,20 @@ export function versionManagerOwning(nodePath: string): string | null {
 }
 
 export function durabilityLines(node: string): string[] {
+  if (isStableHomebrewNode(node)) {
+    return [
+      "This Node uses Homebrew's stable link, which follows Node upgrades:",
+      `  ${node}`,
+    ];
+  }
+  const homebrewReplacement = homebrewUpgradeReplacement(node);
+  if (homebrewReplacement) {
+    return [
+      `! This Node is a versioned Homebrew Cellar path. The next Node upgrade removes it: ${node}`,
+      `  Repair with: ${repinCommand(homebrewReplacement, cliPath())}`,
+    ];
+  }
+
   const manager = versionManagerOwning(node);
   if (manager) {
     return [

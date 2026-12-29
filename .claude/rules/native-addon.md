@@ -32,6 +32,11 @@ What is still real:
 
 ## hive still pins its interpreter, for a smaller reason than it used to
 
+- Pin a Homebrew interpreter to `prefix/bin/node` or `prefix/opt/<formula>/bin/node` only when `realpath` matches the running Cellar Node. Otherwise preserve `process.execPath` exactly.
+- Compare interpreter aliases by resolved file; if resolution fails, fall back to string equality.
+- The shim fallback runs only when its pinned Node is unavailable and its own `cli.js` exists. Probe each candidate with `dist/abiProbe.js`, and exec the first one that loads the addon. Never search for another hive or run setup from the fallback.
+- Keep the one pinned `exec '<node>' '<cli>' "$@"` line at column zero. Older hive builds parse that line with a regex.
+
 - `npm approve-scripts better-sqlite3` is LIVE. `package.json`'s
 `"allowScripts": {"better-sqlite3@13.0.3": false}` is VERSION-PINNED on purpose: a bump re-requires approval. `false` IS WHAT SHIPS.
 
