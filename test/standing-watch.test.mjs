@@ -1708,6 +1708,7 @@ describe("the tool surface", () => {
       dataDir: dirs.dataDir,
       env: { HIVE_AGENT_ID: "lead:990003", TMUX_PANE: leadPane },
     });
+    let stuckWorkerId;
     try {
       await leadMcp.start();
       const receipt = await leadMcp.call("wake_when_idle", { body: "crew update", scope: "project" });
@@ -1717,13 +1718,13 @@ describe("the tool surface", () => {
       // agent_state 'working' needs no live-pane check at all in noteStalledCrew (only 'waiting' does),
       // so a real pane here is only to survive the janitor sweep, not to satisfy the stall detector
       // itself. No transcript file means transcriptStaleness() reads "never", which still qualifies.
-      db.prepare(
+      stuckWorkerId = db.prepare(
         `INSERT INTO agents (project_id, actor_id, name, tmux_target, command, cwd, session_id, kind, status,
             agent_state, state_changed_at, created_at)
           VALUES (?, 'agent:stall-shortrender-1', 'stuck-worker', ?, 'claude', '/tmp/stuck',
             'sid-stuck', 'agent', 'running', 'working', datetime('now', '-1200 seconds'),
-            datetime('now', '-1200 seconds'))`,
-      ).run(projectId, stuckPane);
+            datetime('now', '-1200 seconds')) RETURNING id`,
+      ).get(projectId, stuckPane).id;
 
       const noticeRow = () =>
         db
@@ -1763,6 +1764,9 @@ describe("the tool surface", () => {
       await leadMcp.close();
       cleanup(leadSession);
       cleanup(stuckSession);
+      if (stuckWorkerId !== undefined) {
+        db.prepare("UPDATE agents SET status = 'closed' WHERE id = ? AND status = 'running'").run(stuckWorkerId);
+      }
     }
   });
 
@@ -1822,6 +1826,13 @@ describe("the tool surface", () => {
   });
 
   it("cancels the notices a watch already filed, along with the watch", NEEDS_TMUX, async () => {
+    await mcp.close();
+    mcp = new McpClient({
+      cwd: dirs.projectDir,
+      dataDir: dirs.dataDir,
+      env: { HIVE_AGENT_ID: OWNER, ...(livePane ? { TMUX_PANE: livePane } : {}), HIVE_SCHEDULER_INTERVAL_MS: "2147483647" },
+    });
+    await mcp.start();
     const receipt = await mcp.call("wake_when_idle", { body: "crew update", scope: "project" });
     const { db } = await import("../dist/db.js");
 

@@ -23,7 +23,7 @@ async function ordinaryClose(heldIdle, { peer = false, partial = false, rowOnly 
   execFileSync("tmux", ["new-session", "-d", "-s", session, "bash", "-c", `cat > ${captureFile}`]);
   const leadPane = execFileSync("tmux", ["list-panes", "-t", `=${session}`, "-F", "#{pane_id}"], { encoding: "utf8" }).trim();
   const workerPane = execFileSync("tmux", ["split-window", "-d", "-t", leadPane, "-P", "-F", "#{pane_id}", "sleep 600"], { encoding: "utf8" }).trim();
-  const clientEnv = { HIVE_AGENT_ID: owner, TMUX_PANE: leadPane };
+  const clientEnv = { HIVE_AGENT_ID: owner, TMUX_PANE: leadPane, HIVE_SCHEDULER_INTERVAL_MS: "2147483647" };
   const janitorEvidence = join(dirs.tmp, `janitor-${seq}.json`);
   if (janitorWins || killFails) {
     const bin = join(dirs.tmp, `bin-${seq}`);
@@ -49,6 +49,7 @@ process.stdout.write(output);
   const client = new McpClient({ cwd: dirs.projectDir, dataDir: dirs.dataDir, env: clientEnv });
   let watchId;
   let peerClient;
+  const fixtureAgentIds = [];
   let restoreClaim = () => {};
   let closeInterleaved = false;
   try {
@@ -64,14 +65,16 @@ process.stdout.write(output);
       status, agent_state, state_changed_at, created_at, parent_actor_id)
       VALUES (?, ?, ?, 'agent', ?, ?, 'claude', ?, 'running', 'working', datetime('now', '-30 seconds'),
       datetime('now', '-300 seconds'), ?) RETURNING id`).get(project, `agent:own-close-${seq}`, `own-close-${seq}`, workerPane, snapshot.pids.get(workerPane), dirs.projectDir, owner).id;
+    fixtureAgentIds.push(worker);
     assert.equal(targetLive(workerPane), true);
     let notice;
     if (partial) {
       const otherPane = execFileSync("tmux", ["split-window", "-d", "-t", leadPane, "-P", "-F", "#{pane_id}", "sleep 600"], { encoding: "utf8" }).trim();
-      db.prepare(`INSERT INTO agents (project_id, actor_id, name, kind, tmux_target, pane_pid, command, cwd,
+      const survivor = db.prepare(`INSERT INTO agents (project_id, actor_id, name, kind, tmux_target, pane_pid, command, cwd,
         status, agent_state, state_changed_at, parent_actor_id)
-        VALUES (?, ?, ?, 'agent', ?, ?, 'claude', ?, 'running', 'idle', datetime('now'), ?)`)
-        .run(project, `agent:survivor-${seq}`, `survivor-${seq}`, otherPane, liveTargets().pids.get(otherPane), dirs.projectDir, owner);
+        VALUES (?, ?, ?, 'agent', ?, ?, 'claude', ?, 'running', 'idle', datetime('now'), ?) RETURNING id`)
+        .get(project, `agent:survivor-${seq}`, `survivor-${seq}`, otherPane, liveTargets().pids.get(otherPane), dirs.projectDir, owner).id;
+      fixtureAgentIds.push(survivor);
     }
     if (heldIdle) {
       db.prepare("UPDATE agents SET agent_state = 'idle', state_changed_at = datetime('now') WHERE id = ?").run(worker);
@@ -84,7 +87,7 @@ process.stdout.write(output);
     }
     if (expire) db.prepare("UPDATE wakes SET fired_at = datetime('now') WHERE id = ?").run(watchId);
     if (peer) {
-      peerClient = new McpClient({ cwd: dirs.projectDir, dataDir: dirs.dataDir, env: { HIVE_AGENT_ID: `agent:peer-${seq}`, PATH: clientEnv.PATH ?? process.env.PATH } });
+      peerClient = new McpClient({ cwd: dirs.projectDir, dataDir: dirs.dataDir, env: { HIVE_AGENT_ID: `agent:peer-${seq}`, PATH: clientEnv.PATH ?? process.env.PATH, HIVE_SCHEDULER_INTERVAL_MS: "2147483647" } });
       await peerClient.start();
     }
     if (park) {
@@ -100,7 +103,7 @@ process.stdout.write(output);
       const closeScript = `
         const { McpClient } = await import(${JSON.stringify(helperUrl)});
         const client = new McpClient({ cwd: process.argv[1], dataDir: process.argv[2],
-          env: { HIVE_AGENT_ID: process.argv[3], TMUX_PANE: process.argv[4] } });
+          env: { HIVE_AGENT_ID: process.argv[3], TMUX_PANE: process.argv[4], HIVE_SCHEDULER_INTERVAL_MS: "2147483647" } });
         try {
           await client.start();
           const receipt = await client.call("agent_close", { agent_id: Number(process.argv[5]) });
@@ -167,6 +170,7 @@ process.stdout.write(output);
     if (peerClient) await peerClient.close();
     await client.close();
     cleanup(session);
+    for (const id of fixtureAgentIds) db.prepare("UPDATE agents SET status = 'closed' WHERE id = ? AND status = 'running'").run(id);
   }
 }
 
