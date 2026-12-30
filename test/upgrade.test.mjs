@@ -3,10 +3,13 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, sy
 import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { DIST, installedVersion, isolateTmux, REPO, runNode, scratchDirs } from "./helpers.mjs";
+import { withHomebrewNode } from "./homebrew-node-fixture.mjs";
 
 const { cleanup } = isolateTmux("the upgrade tests");
 after(() => cleanup());
 const dirs = scratchDirs();
+const { stableInterpreter } = await import("../dist/dispatcher.js");
+const PINNED_NODE = stableInterpreter();
 
 function npmRootCommand(root) {
   const bin = mkdtempSync(join(dirs.tmp, "npm-"));
@@ -17,6 +20,22 @@ function npmRootCommand(root) {
 }
 
 describe("upgrade install identity and steps", () => {
+  it("uses the stable Homebrew path for a checkout setup step", async () => {
+    const { checkoutUpgradeSteps } = await import("../dist/upgrade.js");
+    await withHomebrewNode(({ stable }) => {
+      const checkout = checkoutUpgradeSteps("/tmp/hive-checkout");
+      assert.equal(checkout[3].command, stable);
+    });
+  });
+
+  it("uses the stable Homebrew path for a global setup step", async () => {
+    const { globalUpgradeSteps } = await import("../dist/upgrade.js");
+    await withHomebrewNode(({ stable }) => {
+      const global = globalUpgradeSteps({ kind: "global", packageRoot: "/tmp/hive-global", npmRoot: "/tmp/npm", npmCommand: "npm" });
+      assert.equal(global[1].command, stable);
+    });
+  });
+
   it("accepts ordinary and linked checkouts before querying npm, even beneath node_modules", async () => {
     const { detectInstallShape } = await import("../dist/upgrade.js");
     for (const kind of ["directory", "file"]) {
@@ -197,10 +216,10 @@ describe("hive upgrade CLI", () => {
     assert.deepEqual(f.calls().slice(2), [["npm", "install", "-g", "@cmgmyr/hive@latest"], ["new setup", process.execPath, ["setup"]]]);
     const shim = readFileSync(f.shim, "utf8");
     assert.ok(shim.includes(f.cli));
-    assert.ok(shim.includes(process.execPath));
-    assert.ok(r.stdout.includes(`claude mcp add --scope user hive -- "${process.execPath}" "${join(f.packageRoot, "dist/index.js")}"`));
+    assert.ok(shim.includes(PINNED_NODE));
+    assert.ok(r.stdout.includes(`claude mcp add --scope user hive -- "${PINNED_NODE}" "${join(f.packageRoot, "dist/index.js")}"`));
     assert.ok(r.stdout.includes(`codex mcp remove hive`));
-    assert.ok(r.stdout.includes(`codex mcp add hive -- "${process.execPath}" "${join(f.packageRoot, "dist/index.js")}"`));
+    assert.ok(r.stdout.includes(`codex mcp add hive -- "${PINNED_NODE}" "${join(f.packageRoot, "dist/index.js")}"`));
     assert.match(r.stdout, /Restart every Claude Code or Codex session/);
     f.configsUnchanged();
   });
@@ -227,7 +246,7 @@ describe("hive upgrade CLI", () => {
     assert.match(r.stderr, /setup child failed/);
     assert.match(r.stderr, /package is new, but the dispatcher was not confirmed re-pinned/);
     assert.ok(r.stderr.includes(f.cli));
-    assert.ok(r.stderr.includes(process.execPath));
+    assert.ok(r.stderr.includes(PINNED_NODE));
     assert.match(r.stderr, /Restart every Claude Code or Codex session/);
     assert.equal(f.calls().at(-1)[0], "new setup");
   });
@@ -237,7 +256,7 @@ describe("hive upgrade CLI", () => {
     for (const args of [[], ["--check"]]) {
       const r = await f.run(args);
       assert.equal(r.code, 0, r.stderr);
-      for (const text of ["git pull --ff-only", "npm install", "npm run build", f.cli, process.execPath]) assert.ok(r.stdout.includes(text));
+      for (const text of ["git pull --ff-only", "npm install", "npm run build", f.cli, PINNED_NODE]) assert.ok(r.stdout.includes(text));
       assert.deepEqual(f.calls(), []);
       assert.equal(existsSync(f.shim), false);
       f.configsUnchanged();

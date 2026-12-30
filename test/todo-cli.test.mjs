@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import Database from "better-sqlite3";
+import { mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, it, after } from "node:test";
 
 import { McpClient, isolateTmux, runCli, scratchDirs } from "./helpers.mjs";
@@ -31,6 +34,16 @@ async function seed(dirs) {
   }
 }
 
+async function readTodo(dirs, todoId) {
+  const mcp = new McpClient({ cwd: dirs.projectDir, dataDir: dirs.dataDir });
+  await mcp.start();
+  try {
+    return await mcp.call("todo_get", { todo_id: todoId, include_comments: true });
+  } finally {
+    await mcp.close();
+  }
+}
+
 async function seedMany(dirs, count) {
   const mcp = new McpClient({ cwd: dirs.projectDir, dataDir: dirs.dataDir });
   await mcp.start();
@@ -54,6 +67,219 @@ async function seedLongComment(dirs, todoId) {
 }
 
 describe("hive todos", () => {
+  it("todo comment in an unregistered directory exits 1 and registers no project", async () => {
+    const dirs = scratchDirs();
+    await runCli(["init", "--no-profile"], { cwd: dirs.projectDir, dataDir: dirs.dataDir });
+    const { open } = await seed(dirs);
+    const unregistered = mkdtempSync(join(dirs.tmp, "unregistered-"));
+    const file = join(dirs.tmp, "comment.txt");
+    writeFileSync(file, "must not land\n");
+    const store = new Database(join(dirs.dataDir, "hive.db"), { readonly: true });
+    const projectsBefore = store.prepare("SELECT count(*) AS count FROM projects").get().count;
+
+    const result = await runCli(["todo", String(open.todo_id), "comment", "--file", file], {
+      cwd: unregistered,
+      dataDir: dirs.dataDir,
+    });
+
+    assert.equal(store.prepare("SELECT count(*) AS count FROM projects").get().count, projectsBefore);
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /^hive todo comment: this directory is not a registered hive project/);
+    store.close();
+  });
+
+  it("todo comment in an unregistered directory registers nothing when the file is missing or empty", async () => {
+    const dirs = scratchDirs();
+    await runCli(["init", "--no-profile"], { cwd: dirs.projectDir, dataDir: dirs.dataDir });
+    const { open } = await seed(dirs);
+    const unregistered = mkdtempSync(join(dirs.tmp, "unregistered-"));
+    const empty = join(dirs.tmp, "empty.txt");
+    writeFileSync(empty, "");
+    const store = new Database(join(dirs.dataDir, "hive.db"), { readonly: true });
+    const projectsBefore = store.prepare("SELECT count(*) AS count FROM projects").get().count;
+
+    for (const file of [join(dirs.tmp, "missing.txt"), empty]) {
+      const result = await runCli(["todo", String(open.todo_id), "comment", "--file", file], {
+        cwd: unregistered,
+        dataDir: dirs.dataDir,
+      });
+      assert.equal(store.prepare("SELECT count(*) AS count FROM projects").get().count, projectsBefore);
+      assert.equal(result.code, 1);
+      assert.match(result.stderr, /^hive todo comment: this directory is not a registered hive project/);
+    }
+    store.close();
+  });
+
+  it("todo comment from a pinned worker writes to the pinned project", async () => {
+    const dirs = scratchDirs();
+    await runCli(["init", "--no-profile"], { cwd: dirs.projectDir, dataDir: dirs.dataDir });
+    const { open } = await seed(dirs);
+    const unregistered = mkdtempSync(join(dirs.tmp, "unregistered-"));
+    const store = new Database(join(dirs.dataDir, "hive.db"));
+    store.prepare(
+      "INSERT INTO agents (project_id, actor_id, name, command, cwd) VALUES (?, ?, ?, ?, ?)",
+    ).run(
+      store.prepare("SELECT id FROM projects WHERE path = ?").get(dirs.projectDir).id,
+      "agent:todo-comment-pin-test",
+      "todo comment pin test",
+      "claude",
+      dirs.projectDir,
+    );
+    store.close();
+    const file = join(dirs.tmp, "pinned-comment.txt");
+    writeFileSync(file, "pinned worker comment\n");
+
+    const result = await runCli(["todo", String(open.todo_id), "comment", "--file", file], {
+      cwd: unregistered,
+      dataDir: dirs.dataDir,
+      env: {
+        HIVE_AGENT_ID: "agent:todo-comment-pin-test",
+        HIVE_PROJECT_LOCK: "1",
+        HIVE_PROJECT_PATH: dirs.projectDir,
+      },
+    });
+
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /^Added comment \d+ to todo \d+\./);
+    assert.equal((await readTodo(dirs, open.todo_id)).comments.at(-1).body, "pinned worker comment\n");
+  });
+
+  it("posts a comment from the named file and prints its comment id", async () => {
+    const dirs = scratchDirs();
+    const { open } = await seed(dirs);
+    const file = join(dirs.tmp, "review.txt");
+    writeFileSync(file, "review report\nsecond line\n");
+    const result = await runCli(["todo", String(open.todo_id), "comment", "--file", file], {
+      cwd: dirs.projectDir,
+      dataDir: dirs.dataDir,
+    });
+    assert.equal(result.code, 0, result.stderr);
+    const receipt = result.stdout.match(/^Added comment (\d+) to todo (\d+)\./);
+    assert.ok(receipt, result.stdout);
+    assert.equal(Number(receipt[2]), open.todo_id);
+    const detail = await readTodo(dirs, open.todo_id);
+    assert.equal(detail.comments.at(-1).body, "review report\nsecond line\n");
+    assert.equal(Number(receipt[1]), detail.comments.at(-1).id);
+  });
+
+  it("posts the target body when the named file is a symlink to a regular file", async () => {
+    const dirs = scratchDirs();
+    const { open } = await seed(dirs);
+    const target = join(dirs.tmp, "review-target.txt");
+    const link = join(dirs.tmp, "review-link.txt");
+    writeFileSync(target, "symlink target body\n");
+    symlinkSync(target, link);
+    const result = await runCli(["todo", String(open.todo_id), "comment", "--file", link], {
+      cwd: dirs.projectDir,
+      dataDir: dirs.dataDir,
+    });
+    assert.equal(result.code, 0, result.stderr);
+    const detail = await readTodo(dirs, open.todo_id);
+    assert.equal(detail.comments.at(-1).body, "symlink target body\n");
+  });
+
+  it("reads a comment from stdin when --file is -", async () => {
+    const dirs = scratchDirs();
+    const { open } = await seed(dirs);
+    const result = await runCli(["todo", String(open.todo_id), "comment", "--file", "-"], {
+      cwd: dirs.projectDir,
+      dataDir: dirs.dataDir,
+      stdin: "stdin comment\n",
+    });
+    assert.equal(result.code, 0, result.stderr);
+    assert.match(result.stdout, /Added comment/);
+    const detail = await readTodo(dirs, open.todo_id);
+    assert.equal(detail.comments.at(-1).body, "stdin comment\n");
+  });
+
+  it("refuses a missing comment file", async () => {
+    const dirs = scratchDirs();
+    const { open } = await seed(dirs);
+    const before = (await readTodo(dirs, open.todo_id)).comments.length;
+    const result = await runCli(["todo", String(open.todo_id), "comment", "--file", join(dirs.tmp, "missing")], {
+      cwd: dirs.projectDir,
+      dataDir: dirs.dataDir,
+    });
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /Cannot read comment file/);
+    assert.equal((await readTodo(dirs, open.todo_id)).comments.length, before);
+  });
+
+  it("refuses an empty comment file", async () => {
+    const dirs = scratchDirs();
+    const { open } = await seed(dirs);
+    const file = join(dirs.tmp, "empty.txt");
+    writeFileSync(file, "");
+    const before = (await readTodo(dirs, open.todo_id)).comments.length;
+    const result = await runCli(["todo", String(open.todo_id), "comment", "--file", file], {
+      cwd: dirs.projectDir,
+      dataDir: dirs.dataDir,
+    });
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /file is empty/);
+    assert.equal((await readTodo(dirs, open.todo_id)).comments.length, before);
+  });
+
+  it("refuses a directory as the comment source", async () => {
+    const dirs = scratchDirs();
+    const { open } = await seed(dirs);
+    const before = (await readTodo(dirs, open.todo_id)).comments.length;
+    const result = await runCli(["todo", String(open.todo_id), "comment", "--file", dirs.tmp], {
+      cwd: dirs.projectDir,
+      dataDir: dirs.dataDir,
+    });
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /not a regular file/);
+    assert.equal((await readTodo(dirs, open.todo_id)).comments.length, before);
+  });
+
+  it("refuses a todo owned by another project", async () => {
+    const dirs = scratchDirs();
+    await runCli(["init", "--no-profile"], { cwd: dirs.projectDir, dataDir: dirs.dataDir });
+    const otherProject = mkdtempSync(join(dirs.tmp, "other-project-"));
+    await runCli(["init", "--no-profile"], { cwd: otherProject, dataDir: dirs.dataDir });
+    const mcp = new McpClient({ cwd: otherProject, dataDir: dirs.dataDir });
+    await mcp.start();
+    let todoId;
+    try {
+      ({ todo_id: todoId } = await mcp.call("todo_create", { title: "Foreign todo" }));
+    } finally {
+      await mcp.close();
+    }
+    const file = join(dirs.tmp, "comment.txt");
+    writeFileSync(file, "must not land\n");
+    const result = await runCli(["todo", String(todoId), "comment", "--file", file], {
+      cwd: dirs.projectDir,
+      dataDir: dirs.dataDir,
+    });
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /No todo with id/);
+    const foreign = await readTodo({ ...dirs, projectDir: otherProject }, todoId);
+    assert.equal(foreign.comments.length, 0);
+  });
+
+  it("records the invoking actor on a file comment", async () => {
+    const dirs = scratchDirs();
+    const { open } = await seed(dirs);
+    const file = join(dirs.tmp, "comment.txt");
+    writeFileSync(file, "actor check\n");
+    const result = await runCli(["todo", String(open.todo_id), "comment", "--file", file], {
+      cwd: dirs.projectDir,
+      dataDir: dirs.dataDir,
+      env: { HIVE_AGENT_ID: "agent:cli-comment-test" },
+    });
+    assert.equal(result.code, 0, result.stderr);
+
+    const mcp = new McpClient({ cwd: dirs.projectDir, dataDir: dirs.dataDir });
+    await mcp.start();
+    try {
+      const detail = await mcp.call("todo_get", { todo_id: open.todo_id, include_comments: true });
+      assert.equal(detail.comments.at(-1).author, "agent:cli-comment-test");
+    } finally {
+      await mcp.close();
+    }
+  });
+
   it("defaults to open work, marks the blocked one, and leaves completed work out", async () => {
     const dirs = scratchDirs();
     await seed(dirs);

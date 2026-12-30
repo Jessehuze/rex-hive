@@ -1,8 +1,8 @@
-dev@devbox01 hive % grep -n 'Esc to cancel' src/tmux.ts
-2234:// Matched on "Esc to cancel", which is the footer claude renders under every
-2243:// match over a window that (since todo 72) holds up to 18 rows of
-2345:// "Esc to cancel" is UNCHANGED, and the non-claude-pane degeneration above
-2363:const CHOICE_DIALOG = /Esc to cancel|ctrl\+g to edit in/;
+dev@devbox01 hive % cat previous-output.txt
+previous-output.txt:
+enter to confirm · esc to cancel
+
+
 dev@devbox01 hive % npm run build
 
 > hive@0.1.0 build

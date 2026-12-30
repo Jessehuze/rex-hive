@@ -6,11 +6,11 @@ hive can generate a read-only, self-contained HTML dashboard for each project. I
 
 Set `dashboard: true` in your project's committed `hive.yml`:
 
-This project value overrides the machine-wide `dashboard` default. See [global defaults](configuration.md#global-defaults).
-
 ```yaml
 dashboard: true
 ```
+
+This project value overrides the machine-wide `dashboard` default. See [global defaults](configuration.md#global-defaults).
 
 Run `hive init` to see where generated output lives. The dashboard is generated at `.hive/dashboard.html`. Add `.hive/` to `.gitignore`, but keep `hive.yml` committed.
 

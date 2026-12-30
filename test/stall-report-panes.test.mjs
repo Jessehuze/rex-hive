@@ -95,7 +95,7 @@ async function watchOwnedBy(name) {
 }
 
 const stallNotices = (watchId) =>
-  db.prepare("SELECT id, body FROM wakes WHERE parent_wake_id = ? ORDER BY id").all(watchId);
+  db.prepare("SELECT id, body, minted_by FROM wakes WHERE parent_wake_id = ? ORDER BY id").all(watchId);
 const stallCursor = (watchId) =>
   db
     .prepare("SELECT agent_id, episode FROM wake_idle_notices WHERE wake_id = ? AND condition = 'stall'")
@@ -134,6 +134,7 @@ describe("arm 2: a `waiting` worker whose pane shows no dialog", { skip: hasTmux
 
     const filed = stallNotices(watchId);
     assert.equal(filed.length, 1, "one stall notice for the one stalled crew member");
+    assert.match(filed[0].minted_by, /^pid \d+, .+$/);
     assert.match(filed[0].body, /stall-stuck: has claimed `waiting`/);
     assert.match(
       filed[0].body,

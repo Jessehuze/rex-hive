@@ -156,7 +156,7 @@ describe("a store at the v30 head shipped before todo 920, opened by this build"
 
   it("adds the socket delivery columns to wakes, null on rows written before them", () => {
     const columns = db.prepare("SELECT name FROM pragma_table_info('wakes')").all().map((c) => c.name);
-    for (const name of ["delivery_method", "socket_attempt_at", "socket_delivery_note", "delivered_by"]) assert.ok(columns.includes(name), name);
+    for (const name of ["delivery_method", "socket_attempt_at", "socket_delivery_note", "delivered_by", "minted_by"]) assert.ok(columns.includes(name), name);
   });
 
   it("migration 50 preserves v30 pending and fired wake rows with null clock fields", () => {

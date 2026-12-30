@@ -17,6 +17,7 @@ import {
   until,
   untilOrTimeout,
 } from "./helpers.mjs";
+import { withHomebrewNode } from "./homebrew-node-fixture.mjs";
 
 const { hasTmux, cleanup } = isolateTmux("the lead pane-exited backstop tests");
 
@@ -26,7 +27,6 @@ process.env.HIVE_DATA_DIR = dirs.dataDir;
 const { db, migrate } = await import("../dist/db.js");
 migrate();
 const { globalHooks, paneWindow, sessionName, targetLive, windowIdsIn } = await import("../dist/tmux.js");
-
 const leadBin = makeFakeClaude(dirs.tmp)();
 const session = sessionName();
 
@@ -62,20 +62,22 @@ const respawnPane = async (pane, command) => {
 after(() => cleanup(session));
 
 describe("a killed lead pane takes its project's processes with it (todo 765)", { skip: hasTmux ? false : "tmux is not installed" }, () => {
-  it("arms one global pane-exited hook when it creates a lead pane, naming an absolute interpreter and script", async () => {
-    const project = await seedProject("backstop-armed");
-    const first = await runCli(["lead"], cliOpts(project.dir));
-    assert.equal(first.code, 0, first.stderr);
+  it("arms the pane-exited hook with the stable path when its real Node file is in a Cellar", async () => {
+    await withHomebrewNode(async ({ cellar: node, stable }) => {
+      const project = await seedProject("backstop-armed");
+      const first = await runCli(["lead"], { ...cliOpts(project.dir), node });
+      assert.equal(first.code, 0, first.stderr);
 
-    const [hook, ...extra] = globalHooks("pane-exited");
+      const [hook, ...extra] = globalHooks("pane-exited");
 
-    assert.ok(hook, "the server must carry the hook: a window or session hook dies with the lead's window");
-    assert.deepEqual(extra, [], "re-arming the same command must not grow the list");
-    assert.match(hook, /lead-pane-exited/);
-    assert.match(hook, /#\{hook_pane\}/, "the exiting pane's id has to reach the command tmux runs");
-    assert.doesNotMatch(hook, /(^|[\s'"])hive[\s'"]/, "a bare hive would resolve to nothing in tmux's own PATH");
-    assert.match(hook, />\/dev\/null 2>&1/, "tmux prints a run-shell's output into the pane it fired from");
-    assert.match(hook, new RegExp(`${process.execPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+      assert.ok(hook, "the server must carry the hook: a window or session hook dies with the lead's window");
+      assert.deepEqual(extra, [], "re-arming the same command must not grow the list");
+      assert.match(hook, /lead-pane-exited/);
+      assert.match(hook, /#\{hook_pane\}/, "the exiting pane's id has to reach the command tmux runs");
+      assert.doesNotMatch(hook, /(^|[\s'"])hive[\s'"]/, "a bare hive would resolve to nothing in tmux's own PATH");
+      assert.match(hook, />\/dev\/null 2>&1/, "tmux prints a run-shell's output into the pane it fired from");
+      assert.ok(hook.includes(stable), hook);
+    });
   });
 
   it("arms exactly one entry when a second fresh lead re-arms it, and prunes an entry whose script is gone", async () => {

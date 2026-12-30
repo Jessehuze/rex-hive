@@ -53,6 +53,32 @@ describe("classify: allows the safe -S form", () => {
   }
 });
 
+describe("classify: a shell comment cannot vouch for tmux kill-server", () => {
+  const cases = [
+    ["tmux kill-server # -S", "a comment starting after a word"],
+    ["tmux kill-server  # see -S docs", "a comment starting after whitespace"],
+  ];
+  for (const [command, why] of cases) {
+    it(why, () => {
+      assert.equal(classify(command).deny, true, command);
+    });
+  }
+});
+
+describe("classify: quoted and mid-word hashes are not shell comments", () => {
+  const cases = [
+    ['tmux kill-server "# -S"', "a hash inside double quotes"],
+    ["tmux kill-server '# -S'", "a hash inside single quotes"],
+    ["tmux -S /tmp/a#b kill-server", "a hash in the middle of a word"],
+    ["tmux -S /tmp/x/sock kill-server # cleanup", "a safe option before a comment"],
+  ];
+  for (const [command, why] of cases) {
+    it(why, () => {
+      assert.equal(classify(command).deny, false, command);
+    });
+  }
+});
+
 describe("classify: allows ordinary tmux commands", () => {
   const cases = [
     "tmux new-session -d -s scratch",
@@ -179,6 +205,53 @@ describe("classify: allows a kill by recorded pid, a process-group kill and a re
   }
 });
 
+describe("classify: denies kill to pid 0, the caller's whole process group", () => {
+  const cases = ["kill 0", "kill -9 0", "kill -TERM 0", "kill -s TERM 0", "kill -- 0", "kill -9 -- 0", "cd /tmp && kill 0"];
+  for (const command of cases) {
+    it(command, () => {
+      const result = classify(command);
+      assert.equal(result.deny, true, command);
+      assert.equal(result.kind, "pattern-kill", command);
+      assert.match(result.reason, /pid 0/);
+    });
+  }
+});
+
+describe("classify: denies tmux kill-session, kill-window and kill-pane with -a, even with -S", () => {
+  const cases = [
+    "tmux kill-session -a",
+    "tmux kill-session -a -t main",
+    "tmux kill-window -a",
+    "tmux kill-pane -a",
+    "tmux kill-pane -at %3",
+    "tmux -S /tmp/scratch-socket kill-session -a",
+    "cd /tmp && tmux kill-pane -t %3 -a",
+  ];
+  for (const command of cases) {
+    it(command, () => {
+      const result = classify(command);
+      assert.equal(result.deny, true, command);
+      assert.equal(result.kind, "tmux-all", command);
+    });
+  }
+});
+
+describe("classify: allows a named tmux kill and a liveness probe", () => {
+  const cases = [
+    "tmux kill-window -t my-app",
+    "tmux kill-session -t name-a",
+    "tmux list-sessions -a",
+    "tmux kill-pane -t %3; ls -la",
+    'kill -0 "$pid"',
+    "while kill -0 $pid 2>/dev/null; do sleep 1; done",
+  ];
+  for (const command of cases) {
+    it(command, () => {
+      assert.equal(classify(command).deny, false, command);
+    });
+  }
+});
+
 describe("classify: a multi-line block does not let an earlier -S vouch for a later bare kill-server", () => {
   const cases = [
     ["tmux -S /tmp/scratch/sock new-session -d\ntmux kill-server", "review's own verbatim repro"],
@@ -282,6 +355,17 @@ describe("wrapper: denies via exit code 2 + stderr, never stdout", () => {
     assert.match(result.stderr, /gh pr create --body-file <path>/);
     assert.doesNotMatch(result.stderr, /TMUX_TMPDIR/);
     assert.doesNotMatch(result.stderr, /kill-server/);
+  });
+
+  it("the hook script denies a tmux kill-pane -a with the named-target message, not the kill-server one", () => {
+    const result = runGuard("tmux kill-pane -a -t %3");
+    assert.equal(result.status, 2);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /BLOCKED/);
+    assert.match(result.stderr, /tmux kill-session -t <name>/);
+    assert.match(result.stderr, /tmux kill-pane -t <pane-id>/);
+    assert.match(result.stderr, /git commit -F <file>/);
+    assert.doesNotMatch(result.stderr, /TMUX_TMPDIR/);
   });
 
   it("a multi-line block reaching the guard via the real stdin wrapper, not just classify() directly", () => {

@@ -61,7 +61,8 @@ const SHIPPED = [
   "f1b1eb472f87051c",
   "62f1b61a89654979",
   "55ecf1e9425d5971",
-  "9014d3cc2ecd6441"
+  "9014d3cc2ecd6441",
+  "b4283d4134b39ea2"
 ];
 
 const hash = (sql) => createHash("sha256").update(sql).digest("hex").slice(0, 16);
@@ -117,5 +118,9 @@ describe("MIGRATIONS is append-only", () => {
     assert.match(migration, /ALTER TABLE agents ADD COLUMN forked_from_agent_id INTEGER REFERENCES agents\(id\);/);
     assert.match(migration, /ALTER TABLE agents ADD COLUMN forked_from_session_id TEXT NOT NULL DEFAULT '';/);
     assert.equal((migration.match(/ALTER TABLE/g) ?? []).length, 2);
+  });
+
+  it("migration 52 adds the nullable minting build stamp to wakes", () => {
+    assert.equal(MIGRATIONS[51], "ALTER TABLE wakes ADD COLUMN minted_by TEXT;");
   });
 });

@@ -1,6 +1,9 @@
 import { db } from "./db.js";
 import { DELIVERY_METHOD } from "./claudeWake.js";
+import { harnessFor } from "./harnesses.js";
 import { cutToUnitBudget, flatten } from "./slug.js";
+import { activeWakeWhere } from "./wakeSql.js";
+import { readContextFill, type ContextWorker } from "./transcript.js";
 
 // 300 sits in the empty band between the two measured populations (todo 475): the largest lead-bound
 // message anyone has argued must arrive whole is 143 bytes, and the smallest real worker report is 440.
@@ -118,6 +121,39 @@ export function readLeadMessage(projectId: number, messageId: number): StoredLea
          FROM agent_messages WHERE id = ? AND project_id = ?`,
     )
     .get(messageId, projectId) as StoredLeadMessage | undefined;
+}
+
+export function storedWorkerContextSuffix(messageId: number): string {
+  const row = db.prepare(
+    `SELECT m.project_id, sender.actor_id, sender.cwd, sender.session_id, sender.transcript_path,
+            sender.command, sender.kind
+       FROM agent_messages m
+       JOIN agents recipient ON recipient.id = m.to_agent_id
+       JOIN agents sender ON sender.id = (
+         SELECT a.id FROM agents a
+          WHERE a.project_id = m.project_id AND a.actor_id = m.from_actor
+          ORDER BY (a.status = 'running') DESC, a.id DESC LIMIT 1
+       )
+      WHERE m.id = ? AND recipient.kind = 'lead' AND recipient.status = 'running'
+        AND sender.kind = 'agent'
+        AND EXISTS (
+          SELECT 1 FROM wakes w
+           WHERE w.project_id = m.project_id AND w.kind = 'idle_any'
+             AND w.watch_scope = 'project' AND w.owner = recipient.actor_id
+             AND w.deliver_actor = w.owner AND ${activeWakeWhere("w.")}
+        )
+        AND EXISTS (
+          SELECT 1 FROM agents member
+           WHERE member.project_id = m.project_id AND member.actor_id = sender.actor_id
+             AND member.kind = 'agent'
+             AND (member.parent_actor_id = recipient.actor_id OR member.parent_actor_id IS NULL)
+        )`,
+  ).get(messageId) as (ContextWorker & { project_id: number; command: string; kind: string }) | undefined;
+  if (row === undefined) return "";
+  const kind = harnessFor(row.command).contextRecord;
+  if (kind === null) return ", context unavailable";
+  const fill = readContextFill(kind, row);
+  return fill === null ? ", context unavailable" : `, context ${fill.used_percent}%`;
 }
 
 // A pointer sits in the lead's scrollback forever; the row it names is deleted at MESSAGE_RETENTION. So

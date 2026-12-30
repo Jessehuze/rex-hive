@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { db } from "../db.js";
-import { COMMENT_COUNT_SQL, getTodo, getTodoDetail, listTodoSummaries, type TodoDetail, type TodoListFilter, type TodoRow, type TodoSummary } from "../todos.js";
+import { addTodoComment, COMMENT_COUNT_SQL, getTodo, getTodoDetail, listTodoSummaries, type TodoDetail, type TodoListFilter, type TodoRow, type TodoSummary } from "../todos.js";
 import { TODO_STATUSES } from "../todoScope.js";
 export { COMMENT_COUNT_SQL, getTodo, getTodoDetail, listTodoSummaries, type TodoDetail, type TodoListFilter, type TodoRow, type TodoSummary } from "../todos.js";
 export { TODO_STATUSES } from "../todoScope.js";
@@ -501,13 +501,12 @@ export function registerTodos(server: McpServer): void {
     (args) =>
       run(() => {
         const projectId = effectiveProjectId(args.project_id);
-        const todo = getTodo(projectId, args.todo_id);
         return commitQueenStateWrite("todo_comment", projectId, args, () => {
-          const info = db
-            .prepare("INSERT INTO todo_comments (todo_id, author, body) VALUES (?, ?, ?)")
-            .run(todo.id, currentActor(), args.body);
-          touch(todo.id);
-          return { project_id: projectId, todo_id: todo.id, comment_id: Number(info.lastInsertRowid) };
+          return {
+            project_id: projectId,
+            todo_id: args.todo_id,
+            comment_id: addTodoComment(projectId, args.todo_id, args.body),
+          };
         });
       }),
   );

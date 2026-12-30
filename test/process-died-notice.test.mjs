@@ -80,6 +80,7 @@ describe("a process that dies on its own is reported to the lead once; a stopped
     const notice = db.prepare("SELECT * FROM wakes WHERE project_id = ? ORDER BY id DESC LIMIT 1").get(projectId);
     assert.equal(notice.deliver_pane, leadPane, "it has to be aimed at the lead's own pane");
     assert.equal(notice.parent_wake_id, null, "parentless, so nothing can age out a report of a death");
+    assert.match(notice.minted_by, /^pid \d+, .+$/);
   });
 
   it("files nothing more on the next sweep, because the row it reported is already closed", needsTmux, () => {

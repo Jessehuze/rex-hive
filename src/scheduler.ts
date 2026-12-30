@@ -64,12 +64,14 @@ export {
   wasHeldForPaneReissue,
 } from "./wakeSql.js";
 import { parseStoreTimestamp } from "./storeClock.js";
-import { runningBuildChange, runningBuildNotice, versionInfo } from "./version.js";
+import { DELIVERED_BY, runningBuildChange, runningBuildNotice } from "./version.js";
 import type { Statement } from "better-sqlite3";
 import { existsSync, lstatSync, mkdirSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { dirname, join, sep } from "node:path";
 import { dataDir, db, storeReplaced } from "./db.js";
+import { sweepDataDirFiles } from "./dataDirSweep.js";
+import { reapExpiredCodexRollouts } from "./codexHome.js";
 import { decodeKvValue } from "./kvValue.js";
 import { continueLimitedCodexWorkers, observeUsageLimit, usageLimitGate } from "./usageLimit.js";
 import { maybeBackupHourly } from "./backup.js";
@@ -80,7 +82,7 @@ import { loadProjectYml } from "./projectYml.js";
 import { getProjectByPath, listProjects, queenHomeDir } from "./context.js";
 import { collectPortfolio } from "./portfolio.js";
 import { QUEEN_GENERATED_MARKER, readQueenBrief, renderQueenDashboard } from "./queenDashboard.js";
-import { COMMAND_KIND, stoppingMarkerLive } from "./processes.js";
+import { COMMAND_KIND, stoppingCloser, stoppingMarkerLive } from "./processes.js";
 import {
   closeAgentRow,
   PaneOwnershipLost,
@@ -99,7 +101,7 @@ import {
   type LiveBackgroundTask,
   STALL_BOUND_SECONDS,
 } from "./backgroundTasks.js";
-import { MESSAGE_MAX_ROWS, MESSAGE_RETENTION } from "./leadMessage.js";
+import { MESSAGE_MAX_ROWS, MESSAGE_RETENTION, MESSAGE_STATUS } from "./leadMessage.js";
 import { PANE_LEASE_SETTLE_MS, maintainLeaseWaiters, releasePaneLease, tryAcquirePaneLease } from "./leaseStore.js";
 import {
   CROSS_SESSION_CLOSE,
@@ -160,7 +162,6 @@ import {
   type TeardownMember,
   type TeardownRecord,
 } from "./teardown.js";
-
 export interface TimerRow {
   id: number;
   project_id: number;
@@ -204,6 +205,7 @@ export interface TimerRow {
 
   delivery_method: string | null;
   delivered_by: string | null;
+  minted_by: string | null;
   socket_attempt_at: string | null;
   socket_delivery_note: string | null;
 
@@ -213,7 +215,6 @@ export interface TimerRow {
 }
 
 export const WATCH_SCOPE_PROJECT = "project";
-const DELIVERED_BY = `pid ${process.pid}, ${versionInfo().line}`;
 const deliveredByForFiring = (timer: Pick<TimerRow, "repeat_every_ms" | "clock_repeat" | "fire_count">): string =>
   isRepeatingWake(timer) ? `${DELIVERED_BY}, firing #${timer.fire_count}` : DELIVERED_BY;
 
@@ -462,13 +463,13 @@ function reportDeadProcess(agent: CrewRowForRecord, snapshot: AliveSnapshot): vo
   }
 }
 
-const reportedBuilds = new Set<string>();
+let buildNoticeFiled = false;
 
 export function reportRunningBuildChange(snapshot: AliveSnapshot): void {
   try {
     const change = runningBuildChange();
     const actor = process.env.HIVE_AGENT_ID;
-    if (!change || !actor || reportedBuilds.has(change.disk.build_id)) return;
+    if (!change || !actor || buildNoticeFiled) return;
     const lead = stmt(
       `SELECT project_id, actor_id, tmux_target, tmux_socket, pane_pid, command FROM agents
        WHERE actor_id = ? AND kind = ? AND status = 'running'`,
@@ -480,7 +481,7 @@ export function reportRunningBuildChange(snapshot: AliveSnapshot): void {
       { project_id: lead.project_id, owner: lead.actor_id },
       lead.actor_id, lead.tmux_target, runningBuildNotice(change), null,
     );
-    reportedBuilds.add(change.disk.build_id);
+    buildNoticeFiled = true;
   } catch {
 
   }
@@ -496,8 +497,9 @@ export function janitor(snapshot: AliveSnapshot | null = liveTargets()): {
   reaped_codex_homes: number;
   teardown?: TeardownRecord;
 } {
-
   const reapedCodexHomes = reapClosedCodexHomes();
+  reapExpiredCodexRollouts();
+  sweepDataDirFiles();
 
   if (snapshot === null)
     return { closed_agents: 0, cancelled_timers: 0, probed: false, reaped_codex_homes: reapedCodexHomes };
@@ -526,13 +528,20 @@ export function janitor(snapshot: AliveSnapshot | null = liveTargets()): {
         tmux_socket: agent.tmux_socket,
         pane_pid: agent.pane_pid,
       };
-      const closed = agent.kind === "agent"
-        ? agent.recovery_state === "excluded"
-          ? closeAgentRow(agent.id, identity)
-          : snapshot?.serverAnswered === true || terminalOfRow(agent) === "rex" // Rex reads dead only on an answer or an expired grace
-            ? markWorkerLost(agent.id, identity)
-            : closeAgentRow(agent.id, identity)
-        : closeAgentRow(agent.id, identity);
+      const closed = db.transaction(() => {
+        const closed = agent.kind === "agent"
+          ? agent.recovery_state === "excluded"
+            ? closeAgentRow(agent.id, identity)
+            : snapshot?.serverAnswered === true || terminalOfRow(agent) === "rex" // Rex reads dead only on an answer or an expired grace
+              ? markWorkerLost(agent.id, identity)
+              : closeAgentRow(agent.id, identity)
+          : closeAgentRow(agent.id, identity);
+        if (closed && agent.kind === "agent") {
+          const closer = stoppingCloser(agent);
+          if (closer !== undefined) markGoneReported(agent.id, agent.project_id, closer);
+        }
+        return closed;
+      })();
       if (closed) {
         closedAgents += 1;
         swept.push(agent);
@@ -1230,10 +1239,10 @@ function insertNotice(
 ): number {
   return (
     stmt(
-      `INSERT INTO wakes (project_id, owner, body, kind, deliver_actor, deliver_pane, due_at, parent_wake_id)
-       VALUES (?, ?, ?, 'delay', ?, ?, datetime('now'), ?)
+      `INSERT INTO wakes (project_id, owner, body, kind, deliver_actor, deliver_pane, due_at, parent_wake_id, minted_by)
+       VALUES (?, ?, ?, 'delay', ?, ?, datetime('now'), ?, ?)
        RETURNING id`,
-    ).get(timer.project_id, timer.owner, body, deliverActor, pane, parentTimerId) as { id: number }
+    ).get(timer.project_id, timer.owner, body, deliverActor, pane, parentTimerId, DELIVERED_BY) as { id: number }
   ).id;
 }
 
@@ -1592,7 +1601,9 @@ function standingGoneRows(timer: TimerRow): CrewRow[] {
   ).all(timer.project_id, timer.deliver_actor, timer.owner, timer.id) as CrewRow[];
 }
 
-export function markGoneReported(agentId: number, projectId: number): void {
+const CONDITION_CLOSED_BY_DELIVER_ACTOR = "closed_by_deliver_actor";
+
+export function markGoneReported(agentId: number, projectId: number, deliverActor?: string): void {
   stmt(
     `INSERT OR IGNORE INTO wake_idle_notices (wake_id, agent_id, condition, episode)
        SELECT t.id, a.id, '${CONDITION_GONE}', a.closed_at
@@ -1600,8 +1611,23 @@ export function markGoneReported(agentId: number, projectId: number): void {
          JOIN agents a ON a.id = ?
         WHERE t.project_id = ? AND t.kind = 'idle_any' AND t.watch_scope IS NOT NULL
           AND ${pendingOneShotWhere("t.")}
+          AND a.project_id = t.project_id
+          AND (? IS NULL OR t.deliver_actor = ?)
           AND a.closed_at IS NOT NULL`,
-  ).run(agentId, projectId);
+  ).run(agentId, projectId, deliverActor ?? null, deliverActor ?? null);
+  if (deliverActor !== undefined) {
+    stmt(
+      `INSERT OR IGNORE INTO wake_idle_notices (wake_id, agent_id, condition, episode)
+         SELECT t.id, a.id, '${CONDITION_CLOSED_BY_DELIVER_ACTOR}', a.closed_at
+           FROM wakes t JOIN agents a ON a.id = ? AND a.project_id = t.project_id
+          WHERE t.project_id = ? AND t.kind = 'idle_any' AND t.watch_scope IS NOT NULL
+            AND t.cancelled_at IS NULL AND t.deliver_actor = ? AND a.closed_at IS NOT NULL
+            AND (${pendingOneShotWhere("t.")} OR EXISTS (
+              SELECT 1 FROM wakes child JOIN wake_idle_notices n ON n.notice_wake_id = child.id
+               WHERE child.parent_wake_id = t.id AND n.agent_id = a.id
+                 AND ${pendingOneShotWhere("child.")}))`,
+    ).run(agentId, projectId, deliverActor);
+  }
 }
 
 export function seedGoneCursor(timerId: number, projectId: number): void {
@@ -1887,6 +1913,76 @@ function stampEpisodeNotice(
   ).run(noticeId, timerId, agentId, condition, episode);
 }
 
+function storedMessageCoversIdle(timer: TimerRow, candidate: StandingCandidate): boolean {
+  if (
+    candidate.condition !== CONDITION_IDLE ||
+    timer.owner !== timer.deliver_actor ||
+    awaitingFirstPrompt(candidate.row) ||
+    liveTasksForFinish(candidate).length > 0
+  ) return false;
+
+  const current = stmt(
+    `SELECT a.id FROM agents a
+      WHERE a.id = ? AND a.project_id = ? AND a.actor_id = ? AND a.kind = 'agent'
+        AND a.status = 'running' AND a.agent_state = 'idle' AND a.state_changed_at = ?
+        AND (a.parent_actor_id = ? OR a.parent_actor_id IS NULL)`,
+  ).get(candidate.row.id, timer.project_id, candidate.row.actor_id, candidate.row.episode, timer.owner);
+  if (current === undefined) return false;
+
+  const stops = stmt(
+    `SELECT id, created_at, payload FROM agent_state_log
+      WHERE actor_id = ? AND event = 'stop' AND state = 'idle'
+        AND created_at >= datetime(?, '-2 seconds') AND created_at <= datetime(?, '+2 seconds')
+      ORDER BY id`,
+  ).all(candidate.row.actor_id, candidate.row.episode, candidate.row.episode) as
+    { id: number; created_at: string; payload: string }[];
+  if (stops.length !== 1) return false;
+  const stop = stops[0];
+  let backgroundTasks: unknown;
+  try {
+    backgroundTasks = (JSON.parse(stop.payload) as { background_tasks?: unknown }).background_tasks;
+  } catch {
+    return false;
+  }
+  if (!Array.isArray(backgroundTasks)) {
+    if (harnessFor(candidate.row.command).name !== "codex") return false;
+    backgroundTasks = [];
+  }
+  if (liveBackgroundTasks(backgroundTasks).length > 0) {
+    return false;
+  }
+
+  const prompt = stmt(
+    `SELECT id, created_at FROM agent_state_log
+      WHERE actor_id = ? AND event = 'prompt' AND id < ?
+      ORDER BY id DESC LIMIT 1`,
+  ).get(candidate.row.actor_id, stop.id) as { id: number; created_at: string } | undefined;
+  if (prompt === undefined) return false;
+
+  const stopMs = Date.parse(stop.created_at);
+  if (!Number.isFinite(stopMs)) return false;
+  const messages = stmt(
+    `SELECT m.created_at FROM agent_messages m
+      JOIN agents recipient ON recipient.id = m.to_agent_id
+      WHERE m.project_id = ? AND m.from_actor = ? AND recipient.project_id = m.project_id
+        AND recipient.actor_id = ? AND recipient.kind = 'lead'
+        AND m.delivery_status = ? AND (m.confirmed_at IS NOT NULL OR m.typed_at IS NOT NULL)
+        AND m.created_at > ? AND m.created_at < ?
+      ORDER BY m.id DESC`,
+  ).all(
+    timer.project_id,
+    candidate.row.actor_id,
+    timer.owner,
+    MESSAGE_STATUS.complete,
+    prompt.created_at,
+    stop.created_at,
+  ) as { created_at: string }[];
+  return messages.some(({ created_at }) => {
+    const messageMs = Date.parse(created_at);
+    return Number.isFinite(messageMs) && stopMs > messageMs && stopMs - messageMs <= 30_000;
+  });
+}
+
 function crewRowForRender(agentId: number, episode: string): CrewRow | null {
   const row = stmt(`SELECT ${CREW_COLUMNS} FROM agents a WHERE a.id = ?`).get(agentId) as
     | Omit<CrewRow, "episode">
@@ -1900,7 +1996,9 @@ const claimStandingBatch = db.transaction(
     const won: StandingCandidate[] = [];
     for (const c of candidates) {
       rearmSpentEpisode(timer.id, c.row.id, c.condition, c.row.episode);
-      if (claimEpisode(timer.id, c.row.id, c.condition, c.row.episode)) won.push(c);
+      if (!claimEpisode(timer.id, c.row.id, c.condition, c.row.episode)) continue;
+      if (storedMessageCoversIdle(timer, c)) continue;
+      won.push(c);
     }
     if (won.length === 0) return false;
 
@@ -2164,6 +2262,13 @@ function noticeDisposition(timer: TimerRow): NoticeDisposition {
     // Finish-shaped (holds a wake_idle_notices claim): unchanged from before todo 322's fix round. A
     // standing watch that expired via max_wait_at is FIRED, not cancelled, and its finish notice must
     // still age out here with the correct wording, not be silently orphaned.
+    const finishes = noticeFinishes(timer);
+    if (finishes.suppressed) {
+      if (finishes.candidates.length === 0) return "orphaned";
+      const parent = stmt("SELECT * FROM wakes WHERE id = ?").get(timer.parent_wake_id) as TimerRow;
+      timer.body = standingNoticeBody(parent, finishes.candidates.slice(0, FINISHED_SHOWN_CAP), finishes.candidates.length, 0, null);
+      stmt("UPDATE wakes SET body = ? WHERE id = ? AND created_at IS ?").run(timer.body, timer.id, timer.created_at);
+    }
     return check.fresh === 1 ? "deliver" : "aged";
   } catch {
     return "deliver";
@@ -2181,13 +2286,17 @@ function agedOutBody(timer: TimerRow): string {
     `SELECT a.name, n.condition FROM wake_idle_notices n JOIN agents a ON a.id = n.agent_id
       WHERE n.notice_wake_id = ? ORDER BY n.episode`,
   ).all(timer.id) as { name: string; condition: string }[];
-  const shown = rows
+  const finishes = noticeFinishes(timer);
+  const visibleRows = finishes.suppressed
+    ? finishes.candidates.map((c) => ({ name: c.row.name, condition: c.condition }))
+    : rows;
+  const shown = visibleRows
     .slice(0, FINISHED_SHOWN_CAP)
     .map((r) => `${r.name} (${AGED_OUT_CONDITION[r.condition] ?? r.condition})`);
-  const omitted = rows.length - shown.length;
+  const omitted = visibleRows.length - shown.length;
   const who =
     shown.length > 0
-      ? `${rows.length} report(s) about your crew: ${shown.join(", ")}${omitted > 0 ? `, and ${omitted} more` : ""}`
+      ? `${visibleRows.length} report(s) about your crew: ${shown.join(", ")}${omitted > 0 ? `, and ${omitted} more` : ""}`
       : "a report about your crew";
   return (
     `hive could not deliver ${who}. The notice sat over an hour waiting for this pane, which is past ` +
@@ -2892,19 +3001,29 @@ export function noticeStalenessNote(timer: TimerRow): string {
 // episode) rather than parsed back out of stored text. Returns null for anything that is not a
 // standing-watch finish notice (a self-addressed wake, a block notice, the expiry notice) - deliver()
 // falls back to the full body for those, unchanged.
-export function shortRenderForLeadDelivery(timer: TimerRow): string | null {
+function noticeFinishes(timer: TimerRow): { candidates: StandingCandidate[]; suppressed: boolean } {
   const rows = stmt(
-    `SELECT agent_id, condition, episode FROM wake_idle_notices
-      WHERE notice_wake_id = ? AND condition IN ('${CONDITION_IDLE}', '${CONDITION_GONE}')
-      ORDER BY notified_at, agent_id, episode`,
-  ).all(timer.id) as { agent_id: number; condition: string; episode: string }[];
-  if (rows.length === 0) return null;
+    `SELECT n.agent_id, n.condition, n.episode,
+            EXISTS (SELECT 1 FROM wake_idle_notices c JOIN agents a ON a.id = c.agent_id
+                     WHERE c.wake_id = n.wake_id AND c.agent_id = n.agent_id
+                       AND c.condition = '${CONDITION_CLOSED_BY_DELIVER_ACTOR}'
+                       AND a.status = 'closed' AND a.parked_at = '' AND a.closed_at = c.episode) AS suppressed
+       FROM wake_idle_notices n
+      WHERE n.notice_wake_id = ? AND n.condition IN ('${CONDITION_IDLE}', '${CONDITION_GONE}')
+      ORDER BY n.notified_at, n.agent_id, n.episode`,
+  ).all(timer.id) as { agent_id: number; condition: string; episode: string; suppressed: number }[];
   const candidates: StandingCandidate[] = [];
   for (const r of rows) {
+    if (r.suppressed) continue;
     const row = crewRowForRender(r.agent_id, r.episode);
     if (row !== null) candidates.push({ condition: r.condition, row });
   }
-  if (candidates.length === 0) return null;
+  return { candidates, suppressed: rows.some((r) => r.suppressed === 1) };
+}
+
+export function shortRenderForLeadDelivery(timer: TimerRow): string | null {
+  const { candidates, suppressed } = noticeFinishes(timer);
+  if (candidates.length === 0) return suppressed ? "" : null;
   return standingNoticeBodyShort(timer, candidates, timer.id);
 }
 
@@ -3049,8 +3168,14 @@ async function deliver(
   owner: DeliveryOwner | null,
   fallback = false,
 ): Promise<void> {
+  const rendered = shortRenderForLeadDelivery(timer);
+  if (rendered === "") {
+    bestEffortRun("UPDATE wakes SET cancelled_at = datetime('now') WHERE id = ? AND typed_at IS NULL", timer.id);
+    forgetPaneAnswers(timer.deliver_pane, choices);
+    return;
+  }
   const tail = watchedTail(timer);
-  const body = (isLeadActorId(timer.deliver_actor) ? shortRenderForLeadDelivery(timer) : null) ?? timer.body;
+  const body = (isLeadActorId(timer.deliver_actor) ? rendered : null) ?? timer.body;
   const staleness = noticeStalenessNote(timer);
 
   // A repeating wake that took the socket keeps its firing number in every marker and every write.

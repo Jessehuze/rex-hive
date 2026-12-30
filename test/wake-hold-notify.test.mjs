@@ -28,6 +28,7 @@ describe(
       }, 15000);
       assert.equal(notices.length, 1, "the hold must produce a notification to the wake's owner");
       const notice = notices[0];
+      assert.match(notice.minted_by, /^pid \d+, .+$/);
       assert.equal(notice.owner, agentRow("hold-notify-owner").actor_id, "owned by the actor that set the wake");
       assert.equal(notice.deliver_pane, owner.tmux_target, "delivered to that owner's own pane");
       assert.equal(

@@ -232,6 +232,22 @@ describe("hive crew --json schema v1", () => {
   });
 });
 
+describe("crew reflects an agent todo relink", () => {
+  it("crew shows the relinked todo and frees the old one", async () => {
+    const oldTodo = todo({ status: "in_progress", slug: "old-lane" });
+    const newTodo = todo({ status: "in_progress", slug: "new-lane" });
+    const workerId = agent({ name: "w-relinked", todo_id: oldTodo });
+    db.prepare("UPDATE agents SET todo_id = ? WHERE id = ?").run(newTodo, workerId);
+    const r = await runCli(["crew", "--json"], { cwd: dirs.projectDir, dataDir: dirs.dataDir, tmp: dirs.tmp });
+    assert.equal(r.code, 0, r.stderr);
+    const snap = JSON.parse(r.stdout);
+    assert.deepEqual(snap.lanes.filter((lane) => lane.todo?.id === oldTodo).map((lane) => lane.worker?.name ?? null), [null]);
+    assert.deepEqual(snap.lanes.filter((lane) => lane.todo?.id === newTodo).map((lane) => lane.worker?.name), ["w-relinked"]);
+    db.prepare("DELETE FROM agents WHERE id = ?").run(workerId);
+    db.prepare("DELETE FROM todos WHERE id IN (?, ?)").run(oldTodo, newTodo);
+  });
+});
+
 describe("crew pending question count", () => {
   it("only defaulted questions do not raise the crew count", () => {
     question(project.id, { state: "defaulted", question: "defaulted only secret" });

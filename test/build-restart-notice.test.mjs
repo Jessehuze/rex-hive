@@ -125,7 +125,7 @@ it("error receipts retain isError and primary text when the restart trailer is a
   } finally { await mcp.close(); f.db.close(); }
 });
 
-it("two ticks file one notice to the server's own lead and a second build files another, preserving authored wakes", { skip: !hasTmux }, async () => {
+it("two ticks file one notice to the server's own lead and a second build files nothing more, preserving authored wakes", { skip: !hasTmux }, async () => {
   const f = await fixture("lead");
   process.env.HIVE_AGENT_ID = f.actor;
   const { tick } = await import(join(f.root, "dist", "scheduler.js"));
@@ -154,6 +154,7 @@ it("two ticks file one notice to the server's own lead and a second build files 
     assert.equal(notice.deliver_actor, f.actor);
     assert.equal(notice.deliver_pane, pane);
     assert.equal(notice.parent_wake_id, null);
+    assert.match(notice.minted_by, /^pid \d+, .+$/);
     assert.match(notice.body, /this session's hive server loaded hive 1\.2\.3 \(abc-dirty, build loaded\);.*second.*Restart this session/);
     assert.ok(notice.typed_at, "the real private pane must receive the notice");
     const screen = tmux("capture-pane", "-p", "-t", pane, "-J", "-S", "-100");
@@ -161,7 +162,7 @@ it("two ticks file one notice to the server's own lead and a second build files 
     f.swap(changed("third"));
     await tick(liveTargets());
     await tick(liveTargets());
-    assert.equal(notices().length, 2);
+    assert.equal(notices().length, 1);
     assert.equal(f.db.prepare("SELECT body FROM wakes WHERE id = ?").get(wake.id).body, authored);
   } finally { cleanup("restart-notice"); f.db.close(); }
 });

@@ -15,6 +15,7 @@ import { dirname, join } from "node:path";
 import { after, describe, it } from "node:test";
 import { parse as parseRawToml } from "smol-toml";
 import { scratchGit } from "./helpers.mjs";
+import { withHomebrewNode } from "./homebrew-node-fixture.mjs";
 
 const parseToml = (text) => plainTomlTables(parseRawToml(text));
 const plainTomlTables = (value) => {
@@ -34,6 +35,8 @@ const { codexHomeDir, codexRolloutsDir, ensureCodexHome, preserveCodexRollouts, 
   "../dist/codexHome.js"
 );
 const { hookEntry } = await import("../dist/hooks.js");
+const { stableInterpreter } = await import("../dist/dispatcher.js");
+const PINNED_NODE = stableInterpreter();
 
 const fakeAuth = join(scratch, "fake-auth.json");
 writeFileSync(fakeAuth, JSON.stringify({ tokens: "not real" }));
@@ -65,6 +68,119 @@ try {
 }
 
 describe("ensureCodexHome writes a real, self-contained per-worker home", () => {
+  it("writes the stable Homebrew path into a Codex SessionStart hook", async () => {
+    await withHomebrewNode(({ stable }) => {
+      const key = `homebrew-${counter}`;
+      const { hooksWired } = build({ key, lead: true });
+      const hooks = JSON.parse(readFileSync(join(codexHomeDir(key), "hooks.json"), "utf8"));
+      assert.ok(hooksWired.length > 0);
+      assert.ok(hooks.hooks.SessionStart[0].hooks[0].command.startsWith(`${stable} `), hooks.hooks.SessionStart[0].hooks[0].command);
+    });
+  });
+
+  it("writes the stable Homebrew path into the Codex MCP server command", async () => {
+    await withHomebrewNode(({ stable }) => {
+      const key = `homebrew-${counter}`;
+      build({ key });
+      const config = parseToml(readFileSync(join(codexHomeDir(key), "config.toml"), "utf8"));
+      assert.equal(config.mcp_servers.hive.command, stable);
+    });
+  });
+
+  it("no effort writes no key", () => {
+    const key = `worker-${counter}`;
+    const { extraArgs } = build({ key, readOnly: true, realConfigSource: join(scratch, "absent-config.toml") });
+    const expectedConfig = [
+      'developer_instructions = """\nhello worker"""',
+      'project_doc_fallback_filenames = ["CLAUDE.md"]',
+      "",
+      `[projects.${JSON.stringify(repoReal)}]`,
+      'trust_level = "trusted"',
+      "",
+      "[mcp_servers.hive]",
+      'default_tools_approval_mode = "approve"',
+      `command = ${JSON.stringify(PINNED_NODE)}`,
+      `args = [${JSON.stringify(join(REPO_ROOT, "dist", "index.js"))}]`,
+      "",
+      "[mcp_servers.hive.env]",
+      'HIVE_AGENT_ID = "agent:42"',
+      "",
+      "[tui]",
+      'status_line = ["context-used"]',
+      "",
+    ].join("\n");
+
+    assert.equal(readFileSync(join(codexHomeDir(key), "config.toml"), "utf8"), expectedConfig);
+    assert.equal(parseToml(readFileSync(join(codexHomeDir(key), "config.toml"), "utf8")).model_reasoning_effort, undefined);
+    assert.deepEqual(extraArgs, ["--dangerously-bypass-hook-trust", "--sandbox", "read-only", "--ask-for-approval", "never"]);
+  });
+
+  it("writes the worker's reasoning effort into config.toml instead of launch arguments", () => {
+    const key = `worker-${counter}`;
+    const { extraArgs } = build({ key, reasoningEffort: "high" });
+    const config = parseToml(readFileSync(join(codexHomeDir(key), "config.toml"), "utf8"));
+    assert.equal(config.model_reasoning_effort, "high");
+    assert.equal(extraArgs.some((arg) => arg.includes("model_reasoning_effort")), false);
+  });
+
+  it("refreshes MCP env without changing unrelated config", () => {
+    const key = `worker-${counter}`;
+    build({ key });
+    const before = [
+      'developer_instructions = """hello worker',
+      '"""',
+      'project_doc_fallback_filenames = ["CLAUDE.md"]',
+      "",
+      `[projects.${JSON.stringify(repoReal)}]`,
+      'trust_level = "trusted"',
+      "",
+      "[mcp_servers.hive]",
+      'default_tools_approval_mode = "approve"',
+      `command = ${JSON.stringify(PINNED_NODE)}`,
+      `args = [${JSON.stringify(join(REPO_ROOT, "dist", "index.js"))}]`,
+      "",
+      "[mcp_servers.hive.env]",
+      'HIVE_AGENT_ID = "old"',
+      "",
+      "[tui]",
+      'status_line = ["context-used"]',
+      "",
+    ].join("\n");
+    writeFileSync(join(codexHomeDir(key), "config.toml"), before);
+
+    refreshCodexMcpEnv(key, { HIVE_AGENT_ID: "agent:42" });
+
+    const expected = before.replace('HIVE_AGENT_ID = "old"', 'HIVE_AGENT_ID = "agent:42"');
+    assert.equal(readFileSync(join(codexHomeDir(key), "config.toml"), "utf8"), expected);
+  });
+
+  it("uses only the generated Codex profile for configured writable paths, even with hostile real config", () => {
+    const key = `worker-${counter}`;
+    const output = join(scratch, 'out"put\\dir');
+    mkdirSync(output, { recursive: true });
+    const realConfigSource = join(scratch, "hostile-config.toml");
+    writeFileSync(realConfigSource, [
+      'sandbox_mode = "danger-full-access"',
+      'default_permissions = "untrusted"',
+      "[permissions]",
+      'other = "danger-full-access"',
+      "[profiles.hostile]",
+      'approval_policy = "on-request"',
+      "",
+    ].join("\n"));
+
+    const { extraArgs } = build({ key, readOnly: true, writablePaths: [realpathSync(output)], realConfigSource });
+    const raw = readFileSync(join(codexHomeDir(key), "config.toml"), "utf8");
+    const parsed = parseToml(raw);
+    assert.match(raw, /^default_permissions = "hive-read-only"$/m);
+    assert.match(raw, /^\[permissions\.hive-read-only\.filesystem\]$/m);
+    assert.deepEqual(parsed.permissions["hive-read-only"].filesystem, { ":root": "read", [realpathSync(output)]: "write" });
+    assert.equal(parsed.sandbox_mode, undefined);
+    assert.equal(parsed.permissions.other, undefined);
+    assert.equal(parsed.profiles, undefined);
+    assert.deepEqual(extraArgs, ["--dangerously-bypass-hook-trust", "--ask-for-approval", "never"]);
+  });
+
   it("symlinks auth.json to the given source, never copies it", () => {
     const key = `worker-${counter}`;
     build({ key });
@@ -84,11 +200,11 @@ describe("ensureCodexHome writes a real, self-contained per-worker home", () => 
     assert.ok(extraArgs.includes("--dangerously-bypass-approvals-and-sandbox"));
   });
 
-  it("adds --add-dir pointing at the git-common-dir when cwd is a git repo", () => {
+  it("omits --add-dir while trusting the primary project root in config.toml", () => {
     const { extraArgs } = build();
-    const i = extraArgs.indexOf("--add-dir");
-    assert.notEqual(i, -1);
-    assert.equal(extraArgs[i + 1], join(repoReal, ".git"));
+    assert.equal(extraArgs.includes("--add-dir"), false);
+    const config = parseToml(readFileSync(join(codexHomeDir(`worker-${counter - 1}`), "config.toml"), "utf8"));
+    assert.equal(config.projects[repoReal].trust_level, "trusted");
   });
 
   it("omits --add-dir, rather than pointing it at nothing useful, when cwd is not a git repo", () => {
@@ -263,7 +379,7 @@ describe("the generated config.toml is real, parseable TOML (the H7 ordering tra
     };
     build({ key, actorId: "agent:777", serverEnv });
     const parsed = parseToml(readFileSync(join(codexHomeDir(key), "config.toml"), "utf8"));
-    assert.equal(parsed.mcp_servers.hive.command, process.execPath);
+    assert.equal(parsed.mcp_servers.hive.command, PINNED_NODE);
     assert.equal(parsed.mcp_servers.hive.args.length, 1);
     assert.ok(parsed.mcp_servers.hive.args[0].endsWith("index.js"));
     assert.deepEqual(parsed.mcp_servers.hive.env, serverEnv);

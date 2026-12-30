@@ -2,7 +2,7 @@
 
 hive configures the tmux windows it creates and sets the options it needs on each one. This file separates the one global recommendation from settings that merely make the workflow pleasant, because hive has no business prescribing your terminal.
 
-Everything here was measured on tmux 3.7b with Claude Code 2.1.221. hive's CI tests the two newest tmux releases, built from source: 3.8 and 3.7c today. The pair is the `tmux` field of the ubuntu legs in `.github/workflows/ci.yml`. The macOS leg installs whatever `brew install tmux` gives, so Homebrew users get the newest release. Where a default surprised us, the measurement is written down next to it.
+Everything here was measured on tmux 3.7b with Claude Code 2.1.221. hive's CI tests the two newest tmux releases, built from source: 3.8a and 3.7c today. The pair is the `tmux` field of the ubuntu legs in `.github/workflows/ci.yml`. The macOS leg installs whatever `brew install tmux` gives, so Homebrew users get the newest release. Where a default surprised us, the measurement is written down next to it.
 
 Almost all of this applies to **raw attach mode** (`hive setup --attach raw`). Under iTerm control mode (`-CC`) iTerm renders tmux windows as native tabs and panes, so it supplies most of this itself.
 
@@ -136,7 +136,7 @@ hive can run its leads, workers and processes in Rex blocks instead of tmux pane
 
 ### Turning Rex on
 
-The terminal is chosen when a **lead** starts. The first match wins (`resolveTerminal`, `src/terminal.ts:261`):
+The terminal is chosen when a **lead** starts. The first match wins (`resolveTerminal`, `src/terminal.ts:263`):
 
 1. `HIVE_TERMINAL=rex` (or `tmux`) in the environment of `hive`, `hive lead`, `hive queen` or `hive next`;
 2. `terminal: rex` in the project's `hive.yml`;
@@ -184,7 +184,7 @@ After a restart, Rex restores blocks and re-runs each program's registered resum
 
 - Every Rex launch of a hive lead or worker registers `hive __rex-resume <agent id>` as its resume command and stops the harness from registering its own, so the only thing Rex can re-run is hive's resume.
 - Rex runs a resume command only when a rule in your `init.lua` trusts it. Install the rule (named `hive`) with `hive setup --rex-resume --install`. That is the only time hive edits `init.lua`. It writes the rule between `-- >>> hive resume rule` and `-- <<< hive resume rule` marker lines, replacing an earlier marked block, checks the edited file with `rex config check` before it replaces `init.lua`, then runs `rex config reload` (`installRexResumeRule`, `src/rexResumeRule.ts:242`). The previous file is kept as `init.lua.hive-bak`, and CRLF line endings are kept. It refuses if `init.lua` already sets `resume.trust.hive` outside the markers, if the marker lines do not pair into exactly one block (naming their line numbers), if `init.lua` already has errors, if it changed during the check, or if it is a dangling symlink. A failed reload exits non-zero; re-running retries it. `hive setup --rex-resume --uninstall` removes the block. Bare `hive setup --rex-resume` prints the rule if you would rather add it yourself.
-- The record and the rule name the pinned dispatcher (`~/.local/bin/hive`, or `$HIVE_BIN_DIR/hive`) when it is hive's own and pinned to this build (`hiveCommand`, `src/dispatcher.ts:52`), and `[node, dist/cli.js]` otherwise. Re-pinning with `hive setup` after a Node upgrade rewrites the dispatcher without moving it, so the rule stays valid. A block launched before a change to the command keeps the record it was launched with, so it resumes only after it is relaunched.
+- The record and the rule name the pinned dispatcher (`~/.local/bin/hive`, or `$HIVE_BIN_DIR/hive`) when it is hive's own and pinned to this build (`hiveCommand`, `src/dispatcher.ts:151`), and `[node, dist/cli.js]` otherwise. Re-pinning with `hive setup` after a Node upgrade rewrites the dispatcher without moving it, so the rule stays valid. A block launched before a change to the command keeps the record it was launched with, so it resumes only after it is relaunched.
 - `hive doctor` reports it on the `rex resume rule` line by comparing the rule `rex config check --json` lists with the command hive records now (`resumeRuleState`, `src/rexResumeRule.ts:55`). When Rex is the terminal and the installed rule is stale, `hive setup` (and so `hive upgrade`, which runs it) prints the install command. It never edits `init.lua` itself.
 - Without the rule, restored hive blocks come back as shells: hive closes a worker's row as lost, so `hive crew-restore` can bring it back, and a lead's row reads reissued until `hive lead` restarts it.
 
@@ -217,7 +217,7 @@ Rex marks unfocused tabs and sessions whose programs are working or blocked. Tha
 
 ### MCP fields
 
-`agent_status` and `agent_list` carry a `subagents` field on every row. It is `null` for a tmux row, or when Rex reported nothing, and otherwise `{count, titles}`: the live count of the worker's background subagents and up to five of their titles, from Rex's program status (`rowSubagents`, `src/terminal.ts:302`). `hive status` and the dashboard show the same.
+`agent_status` and `agent_list` carry a `subagents` field on every row. It is `null` for a tmux row, or when Rex reported nothing, and otherwise `{count, titles}`: the live count of the worker's background subagents and up to five of their titles, from Rex's program status (`rowSubagents`, `src/terminal.ts:304`). `hive status` and the dashboard show the same.
 
 ### Known gaps
 

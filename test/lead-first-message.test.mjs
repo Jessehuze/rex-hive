@@ -121,16 +121,16 @@ describe("hive lead passes the resolved first message on claude's command line",
   });
 
   it("adopts the same way and prints no message when only first_message changed", async () => {
-    const first = await startLead(withProfile("first_message: one\n"));
+    const first = await startLead(withProfile("first_message: FIRST_MESSAGE_SENTINEL_87c0 initial prompt text.\n"));
     const before = db.prepare("SELECT command FROM agents WHERE kind = 'lead' ORDER BY id DESC LIMIT 1").get().command;
-    assert.equal(before.includes("one"), false, "the recorded command must not carry the message");
+    assert.equal(before.includes("FIRST_MESSAGE_SENTINEL_87c0 initial prompt text."), false, "the recorded command must not carry the message");
     const second = await runCli(["lead", first.dir, "--detach"], {
       cwd: first.dir,
       dataDir: dirs.dataDir,
       tmp: dirs.tmp,
       env: { PATH: `${binDir}:${process.env.PATH}` },
     });
-    writeFileSync(join(first.dir, "hive.yml"), withProfile("first_message: two\n"));
+    writeFileSync(join(first.dir, "hive.yml"), withProfile("first_message: FIRST_MESSAGE_SENTINEL_87c0 changed prompt text.\n"));
     const third = await runCli(["lead", first.dir, "--detach"], {
       cwd: first.dir,
       dataDir: dirs.dataDir,
@@ -140,7 +140,7 @@ describe("hive lead passes the resolved first message on claude's command line",
     for (const r of [second, third]) {
       assert.equal(r.code, 0, r.stderr);
       assert.doesNotMatch(r.stdout, /adopted the existing lead pane, which is still running/);
-      assert.equal(r.stdout.includes("two"), false);
+      assert.equal(r.stdout.includes("FIRST_MESSAGE_SENTINEL_87c0 changed prompt text."), false);
     }
     const after = db.prepare("SELECT command FROM agents WHERE kind = 'lead' ORDER BY id DESC LIMIT 1").get().command;
     assert.equal(after, before);

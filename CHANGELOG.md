@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.15.7 - 2026-12-14
+
+- Read-only workers can write to directories you name. `agent_spawn(read_only: true, writable_paths: ["/abs/dir"])` lets the worker's shell commands write under each listed directory and nowhere else that read-only mode forbids. Its sub-agents inherit this, and `agent_resume` and `agent_fork` keep it. `agent_spawn`'s receipt, `agent_status` and `agent_list` report the canonical paths. Each path must be an existing absolute directory, outside the worker's cwd and its Git common directory, and free of `"` and `\`. Claude workers get the paths as sandbox `allowWrite` entries, and their Edit, Write and NotebookEdit tools stay denied. Codex workers get a generated permission profile (`:root` read, each path write). Without `writable_paths`, read-only workers launch exactly as before. Resume and fork refuse a stored path that is gone or now resolves somewhere else.
+- A read-only worker can no longer start agents. `agent_spawn`, `agent_fork` and `agent_resume` now refuse a caller that is itself a read-only worker. Before this, a read-only worker could ask hive for a new worker with no restrictions. A read-only worker can still message other agents, set wakes, ask questions and write pads and todos.
+- A lead gets one changed-build notice per session, not one for every rebuild. The first notice already says to restart.
+- The janitor cleans more of `~/.hive`. It removes closed workers' hooks files and the logs of completed lead handoffs. It deletes archived Codex rollouts once their newest entry is more than 30 days old and no worker still uses them.
+- Every notice hive generates now records the hive build that created it, shown as `minted_by` in `wake_list`'s `recently_delivered`. Before, only standing-watch notices recorded it.
+- The docs cover writable paths, the read-only refusals and the janitor's new cleanup.
+- After upgrading, restart every hive session and the lead.
+
+## 1.15.6 - 2026-12-10
+
+- hive sees Claude Code dialogs again on Claude Code 2.1.341. That version lower-cased its key hints (`esc to cancel`), and hive matched `Esc to cancel` case-sensitively, so a wake or `agent_send` could type into a permission prompt, a question or the folder-trust dialog. Dialog detection is now case-insensitive and matches only hint-shaped footer lines, so a worker that quotes the hint in its own prose no longer reads as a dialog.
+- A standing watch (`wake_when_idle scope=project`) no longer reports a worker you closed yourself, including when another hive server's cleanup closes the row first. A worker that ends on its own, or that someone else closes, is still reported.
+- One lead turn per worker finish. When a worker messages the lead that owns the standing watch and then ends its turn, the message carries the worker's context (`, context N%`) and no separate idle notice follows. This now works for Codex workers too.
+- Standing-watch notices record the hive build that created them, shown as `minted_by` in `wake_list`'s `recently_delivered`. This adds store migration 52.
+- `pad_read` can read part of a large pad. `headings=true` returns a section index with offsets and no content; `section="<heading>"` returns one section. It recognises markdown headings, unindented ALL-CAPS headings and `>>>` block titles. The default full read is unchanged.
+- `pad_append` and `pad_edit` accept either a pad `name` or a `pad_id`.
+- `hive todo <id> comment --file <path>` posts a file's contents as a todo comment, and `--file -` reads stdin. It uses the same checks and author as the `todo_comment` tool.
+- `hive pad <name> --save` with no exported file now suggests `--export`, not `--edit`.
+- cross-spawn is updated to 7.1.2 for a security advisory.
+- For contributors: CI tests against tmux 3.8a; screen classifiers work on captured text; only `src/tmux.ts` runs tmux, pinned by a test; the repo's tmux kill guard blocks more destructive forms.
+- After upgrading, restart every hive session and the lead.
+
+## 1.15.5 - 2026-11-29
+
+- Workers start on their assignment. The last line of every worker brief used to say "Run whoami to confirm scope, then wait for your assignment." The lead's first message arrives in the same turn as the brief, so some Codex workers confirmed their scope, said they were waiting, and stopped with the assignment right above them. It happened on about 1 in 20 `gpt-6-luna` spawns. The line now tells the worker that its assignment is the lead's first message and to start on it. Every worker on either harness sees the new line.
+- Read-only Claude workers no longer report every shell command as failed. The sandbox blocked Claude Code's own temp dir, so each command ended with `operation not permitted` and exit 1, and a real failure looked the same as a working read. A read-only worker now gets a private temp dir under `/tmp` (set as `CLAUDE_CODE_TMPDIR`, mode 0700, removed when the worker closes), and the sandbox denies writes to the worker's cwd and its Git common directory. This changes what an existing read-only setup does. Settings for other workers are unchanged.
+- `question_ask` and `question_update` no longer refuse a choice question whose `default_answer` differs from the recommended option. hive stores the recommended option's label and reports what it changed as `default_answer_replaced: {given, stored}`.
+- A tool that refuses an unknown argument key now suggests the key you probably meant, for example `Unrecognized key: "id"; did you mean "todo_id"?`. Every tool still refuses unknown keys.
+- `agent_send` to a closed agent by `agent_id` now names the running agent that took over its actor id, so you can retry against it. hive never redirects the message.
+- `hive project mv <path>` previews the move while agents in the project are running, and lists them with a warning. `--apply` still refuses until they are closed.
+- The docs cover the new refusal hints, the question default replacement, the read-only temp dir and the editor chip shapes hive reads as unsent text.
+- After upgrading, restart every hive session and the lead.
+
 ## 1.15.4 - 2026-11-23
 
 - Claude workers no longer connect to your editor. A tmux server started from an editor's integrated terminal (for example VS Code) passed that terminal's `CLAUDE_CODE_SSE_PORT` and `VSCODE_*` variables to every worker, so each worker connected to the editor extension and showed the active file or selection as a chip in its prompt box. hive read that chip as unsent text and refused to type into the worker. hive now sets `CLAUDE_CODE_AUTO_CONNECT_IDE=false` in every Claude worker pane at spawn, fork and resume. A lead keeps its editor connection. This is on by default.

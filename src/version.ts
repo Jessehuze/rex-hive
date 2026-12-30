@@ -116,3 +116,5 @@ export function versionInfo(): VersionInfo {
   }
   return { line, drift: null };
 }
+
+export const DELIVERED_BY = `pid ${process.pid}, ${versionInfo().line}`;

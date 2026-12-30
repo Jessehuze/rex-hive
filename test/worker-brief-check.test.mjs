@@ -23,10 +23,10 @@ function renderShipped(vars) {
 }
 
 describe("shipped orchestration worker.md: before-you-report-done block (todo 792)", () => {
-  it("ends the profile's own text with the block, ahead of hive's wait-for-assignment line", () => {
+  it("ends the profile's own text with the block, ahead of hive's lead assignment instruction", () => {
     const rendered = renderShipped(mergedBriefVars({}, "claude"));
     const blockAt = rendered.indexOf("BEFORE YOU REPORT DONE");
-    const waitAt = rendered.indexOf("Run whoami to confirm scope, then wait for your assignment.");
+    const waitAt = rendered.indexOf("Your assignment is the first message from your lead.");
     assert.notEqual(blockAt, -1, "the block must render at all");
     assert.ok(blockAt < waitAt, "the block must come before hive's own closing line");
   });

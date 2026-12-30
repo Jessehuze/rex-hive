@@ -433,7 +433,7 @@ it("a noninteractive lead start does not approve or run the gate", async () => {
     tmp: dirs.tmp,
     env: { PATH: `${fakeBin}:${process.env.PATH}` },
   });
-  assert.equal(result.code, 0, result.stderr);
+  assert.equal(result.code, 0, `${result.stderr}\n${result.stdout}`);
   assert.match(result.stdout, /hive:todo-completion-gate.*not trusted yet/);
   assert.equal(todoCompletionGateTrusted(row.id, argv), false);
   assert.equal(existsSync(marker), false);

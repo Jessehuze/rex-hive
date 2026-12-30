@@ -121,6 +121,7 @@ describe(
 
       await until(async () => noticesAbout(wakeId).length > 0, 15000);
       assert.equal(noticesAbout(wakeId).length, 1, "the first hold episode notifies once");
+      assert.match(noticesAbout(wakeId)[0].minted_by, /^pid \d+, .+$/);
       assert.match(timerRow(wakeId).held_reason ?? "", /unsubmitted/, "held for the input-box reason");
 
       repaintPaneAsSameWorker(db, stuck.tmux_target, replayFixture("ready-idle.txt"));

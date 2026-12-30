@@ -380,6 +380,7 @@ describe("the queen's cross-project scope", { skip: hasTmux ? false : "tmux is n
     agent_resume: () => ({ name: "impl" }),
     agent_park: () => ({ name: "impl" }),
     agent_rename: () => ({ name: "impl", new_name: "renamed" }),
+    agent_update: () => ({ name: "impl", todo_id: todoA }),
     agent_close: () => ({ name: "impl" }),
   };
 

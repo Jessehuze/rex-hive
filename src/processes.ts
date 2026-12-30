@@ -176,6 +176,35 @@ function markStopping(projectId: number, agentId: number): void {
   }
 }
 
+type CloseMarkerRow = { id: number; project_id: number; tmux_target: string; tmux_socket: string; pane_pid: string };
+
+export function markWorkerStopping(row: CloseMarkerRow, actor: string): void {
+  db.prepare(
+    `INSERT INTO kv (project_id, key, value, updated_by, expires_at)
+     VALUES (?, ?, ?, 'hive', datetime('now', printf('+%d seconds', ?)))
+     ON CONFLICT(project_id, key) DO UPDATE SET
+       value = excluded.value, updated_at = datetime('now'), expires_at = excluded.expires_at`,
+  ).run(row.project_id, stoppingMarkerKey(row.id), JSON.stringify({ actor, ...paneIdentity(row) }), STOPPING_MARKER_TTL_SECONDS);
+}
+
+export function stoppingCloser(row: CloseMarkerRow): string | undefined {
+  const marker = db.prepare(
+    `SELECT value FROM kv WHERE project_id = ? AND key = ?
+      AND (expires_at IS NULL OR expires_at >= datetime('now'))`,
+  ).get(row.project_id, stoppingMarkerKey(row.id)) as { value: string } | undefined;
+  if (!marker) return undefined;
+  try {
+    const value = JSON.parse(marker.value);
+    if (typeof value?.actor === "string" && value.actor !== "" &&
+        value.tmux_target === row.tmux_target && value.tmux_socket === row.tmux_socket && value.pane_pid === row.pane_pid) {
+      return value.actor;
+    }
+  } catch {
+
+  }
+  return undefined;
+}
+
 export function stoppingMarkerLive(projectId: number, agentId: number): boolean {
   try {
     return !!db
@@ -189,7 +218,7 @@ export function stoppingMarkerLive(projectId: number, agentId: number): boolean 
   }
 }
 
-function clearStoppingMarker(projectId: number, agentId: number): void {
+export function clearStoppingMarker(projectId: number, agentId: number): void {
   try {
     db.prepare("DELETE FROM kv WHERE project_id = ? AND key = ?").run(projectId, stoppingMarkerKey(agentId));
   } catch {

@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import { claudeConfigDir } from "./claudeDir.js";
 import { claudeWindowPath } from "./transcript.js";
 import { shellQuote } from "./tmux.js";
+import { stableInterpreter } from "./dispatcher.js";
 
 export interface ClaudeStatusLine {
   type: "command";
@@ -59,7 +60,7 @@ export function statusLineEntry(userSetting: ClaudeStatusLine | null): ClaudeSta
   return {
     ...userSetting,
     type: "command",
-    command: `${shellQuote(process.execPath)} ${shellQuote(script)} ${shellQuote(userSetting?.command ?? "")}`,
+    command: `${shellQuote(stableInterpreter())} ${shellQuote(script)} ${shellQuote(userSetting?.command ?? "")}`,
   };
 }
 

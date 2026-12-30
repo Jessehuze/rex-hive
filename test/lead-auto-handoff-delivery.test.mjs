@@ -142,6 +142,7 @@ describe("lead auto-handoff delivery", () => {
     drive();
     assert.equal(notices().length, 1);
     assert.match(notices()[0].body, /handoff #\d+ is waiting on 1 live background task.*shell/);
+    assert.match(notices()[0].minted_by, /^pid \d+, .+$/);
     assert.equal(notices()[0].body.split("\n")[0], `hive: handoff #${row.id} is waiting on 1 live background task (shell). Either stop them, noting in your handoff pad anything the next session should restart, and the handoff proceeds; or keep them running and the handoff waits until they end.`);
     assert.equal(notices()[0].parent_wake_id, null);
     drive();

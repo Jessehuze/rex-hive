@@ -7,7 +7,7 @@ import { CLOSED_ROW_ORDER, findAgent, getAgentRow, liveSuccessorHint, notOwnedEr
 export { CLOSED_ROW_ORDER, findAgent, getAgentRow, notOwnedError, observeOwnership, probeFailed, PROBE_FAILED_NOTE, REISSUED_PANE_NOTE, summaryLiveness, UNVERIFIED_OWNERSHIP_NOTE, type AgentRow } from "../agentRecords.js";
 
 import { confirmQueenWrite } from "../queenAudit.js";
-import { captureQueenWriteIdentity, resolveQueenLeadTarget } from "../context.js";
+import { captureQueenWriteIdentity, refuseReadOnlyAgentCaller, resolveQueenLeadTarget } from "../context.js";
 import {
   agentBriefPath,
   mergedBriefVars,
@@ -22,11 +22,14 @@ import {
   commandHead,
   harnessFor,
   harnessNames, readOnlyExtraArgsAllowed,
+  splitCodexEffortArgs,
+  codexReasoningEffortOverride,
   paneClassifierFor, type PaneClassifier,
   resolvedCommandPrefix,
   screenClassifiable,
 } from "../harnesses.js";
 import { ensureWorkerHooksFile } from "../hooks.js";
+import { normalizeWritablePaths, validateStoredWritablePaths, writablePathsSchema } from "../writablePaths.js";
 import { activeProfile, allowedAgents, loadProjectYml, type ProjectYml } from "../projectYml.js";
 import {
   classifyMiss,
@@ -35,7 +38,7 @@ import {
   leadPointerMarker,
   missMessage,
   readLeadMessage,
-  renderLeadPointer, senderTag,
+  renderLeadPointer, senderTag, storedWorkerContextSuffix,
   shortenedSendFailureClause,
   shortenedSendNote,
   storeLeadMessage,
@@ -69,7 +72,7 @@ import {
   rexLeadFor,
   storedLaunchOptions,
 } from "../spawn.js";
-import { COMMAND_KIND, runningCommandRow, stopLine, stopProcess, STOP_REASONS } from "../processes.js";
+import { clearStoppingMarker, markWorkerStopping, COMMAND_KIND, runningCommandRow, stopLine, stopProcess, STOP_REASONS } from "../processes.js";
 import { markWorkerRetirementIntent } from "../workerRecovery.js";
 import { workerPaneEnvironment, refuseLimitedHarness, resumeWorker } from "../agentResume.js";
 import { readContextTokens, readContextFill, resolveTranscriptDir, type ContextFill } from "../transcript.js";
@@ -100,7 +103,7 @@ import {
   liveTargets,
   observeRowOwnership,
   paneCurrentCommand,
-  paneInCopyMode,
+  paneInCopyMode, paneServerState, windowServerPid,
   pollPaneReadiness, programStatusBlocks, rowSubagents,
   rowLive,
   rowOwnership, rowSnapshot, sendText,
@@ -171,6 +174,14 @@ function laneTodoIds(projectId: number, actorId: string): number[] {
   ).map((r) => r.id);
 }
 
+function validateAgentTodoLink(projectId: number, projectName: string, todoId: number): void {
+  const linked = db
+    .prepare("SELECT archived_at FROM todos WHERE id = ? AND project_id = ?")
+    .get(todoId, projectId) as { archived_at: string | null } | undefined;
+  if (!linked) throw new Error(`todo_id ${todoId} is not a todo in project "${projectName}" (id ${projectId}).`);
+  if (linked.archived_at != null) throw new Error(`todo_id ${todoId} is archived; unarchive it or link another todo.`);
+}
+
 function parkedBoardLine(fields: {
   parkedAt: string;
   name: string;
@@ -210,6 +221,16 @@ function buildParkReceipt(
     ...(releasedLeases.length > 0 ? { released_leases: releasedLeases } : {}),
     ...(note ? { note } : {}),
   };
+}
+
+function closeWithWatchCursors(agent: AgentRow, releaseLeases = true) {
+  return db.transaction(() => {
+    const closed = closeAgentRowWithLeases(agent.id, paneIdentity(agent), { releaseLeases });
+    if (closed.closed && agent.kind === "agent") {
+      markGoneReported(agent.id, agent.project_id, currentActor());
+    }
+    return closed;
+  })();
 }
 
 function closeRowOnly(agent: AgentRow, confirmSelf: boolean) {
@@ -263,7 +284,7 @@ function closeRowOnly(agent: AgentRow, confirmSelf: boolean) {
   if (agent.kind === "agent" && !markWorkerRetirementIntent(agent.id, paneIdentity(agent))) {
     throw new Error(`Agent ${agent.id} changed before row-only retirement. Nothing was changed.`);
   }
-  const closed = closeAgentRowWithLeases(agent.id, paneIdentity(agent), { releaseLeases: false });
+  const closed = closeWithWatchCursors(agent, false);
   if (!closed.closed) {
     const after = getAgentRow(agent.project_id, agent.id, "Call agent_list(include_closed: true).");
     if (after.status !== "running") {
@@ -407,12 +428,7 @@ function effortForAgent(agent: AgentRow, harness: string): string | undefined {
     }
     return undefined;
   }
-  for (let i = args.length - 1; i >= 0; i--) {
-    const value = args[i] === "-c" ? args[i + 1] : args[i].startsWith("-c") ? args[i].slice(2) : args[i];
-    const match = /^model_reasoning_effort=(low|medium|high|xhigh)$/.exec(value ?? "");
-    if (match) return match[1];
-  }
-  return undefined;
+  return splitCodexEffortArgs(args).effort;
 }
 
 function effortArgs(harness: string, effort: string | undefined): string[] {
@@ -426,12 +442,24 @@ async function waitForCodexFork(
   childKey: string,
   sourceSessionId: string,
   deadline: number,
-): Promise<{ sessionId: string; transcriptPath: string } | null> {
+  target: string,
+  serverPid: string | null,
+): Promise<{ sessionId: string; transcriptPath: string } | { exitTail: string } | { reissued: true } | null> {
+  const exited = () => {
+    const pane = paneServerState(target);
+    if (!pane || !serverPid) return null;
+    if (pane.serverPid !== serverPid) return { reissued: true } as const;
+    return pane.dead ? { exitTail: captureFinalScreen(target, 30) } : null;
+  };
   while (Date.now() < deadline) {
+    const stopped = exited();
+    if (stopped) return stopped;
     const found = findCodexFork(childKey, sourceSessionId);
     if (found) return found;
     await sleep(Math.min(250, Math.max(1, deadline - Date.now())));
   }
+  const stopped = exited();
+  if (stopped) return stopped;
   return findCodexFork(childKey, sourceSessionId);
 }
 
@@ -547,6 +575,7 @@ function paneField(row: AgentRow, alive: Liveness): { pane: string } | Record<st
 
 function agentSummary(row: AgentRow, snapshot?: AliveSnapshot | null) {
   const { alive, dormant } = row.kind === LEAD_KIND ? leadSummaryLiveness(row, snapshot) : { alive: summaryLiveness(row, snapshot), dormant: null };
+  const launchOptions = storedLaunchOptions(row.extra_args);
 
   const { state, ...provenance } = deriveProvenance(row, alive);
   return {
@@ -562,7 +591,8 @@ function agentSummary(row: AgentRow, snapshot?: AliveSnapshot | null) {
 
     ...lastLogEventField(row),
     ...permissionModeField(row),
-    read_only: storedLaunchOptions(row.extra_args).readOnly,
+    read_only: launchOptions.readOnly,
+    ...(launchOptions.writablePaths ? { writable_paths: launchOptions.writablePaths } : {}),
     ...contextFillField(row),
 
     ...(row.parked_at ? { parked_at: row.parked_at, parked_branch: row.parked_branch || null } : {}),
@@ -591,7 +621,7 @@ export function registerAgents(server: McpServer): void {
     "agent_spawn",
     {
       description:
-        "Spawn a worker agent (default: claude, or the project's hive.yml agents: default). A claude worker is briefed automatically: the full brief is appended to its system prompt, so send it its assignment directly. A command or harness that resolves to a known harness (claude, codex) not listed in the project's hive.yml agents: is refused; absent agents: means claude only. A command hive cannot classify the screen of (claude and codex both do; a harness with no entry does not) can be spawned but NOT typed into: the receipt carries brief_path and says so, and agent_send's text path and wakes both refuse that pane. A same-project worker or lead on that harness's active usage limit makes this spawn retryable until its reset or bounded deadline; hive does not queue spawns. Set read_only: true to block local file writes and mutating shell while keeping Hive MCP available; agent_resume preserves this mode and agent_status reports it. Only bare claude/codex executables are supported in this mode, with only effort-setting extra_args. The worker is locked to this project. Humans can watch with: tmux attach -t hive-main.",
+        "Spawn a worker agent (default: claude, or the project's hive.yml agents: default). A claude worker is briefed automatically: the full brief is appended to its system prompt, so send it its assignment directly. A command or harness that resolves to a known harness (claude, codex) not listed in the project's hive.yml agents: is refused; absent agents: means claude only. A command hive cannot classify the screen of (claude and codex both do; a harness with no entry does not) can be spawned but NOT typed into: the receipt carries brief_path and says so, and agent_send's text path and wakes both refuse that pane. A same-project worker or lead on that harness's active usage limit makes this spawn retryable until its reset or bounded deadline; hive does not queue spawns. Set read_only: true to block local file writes and mutating shell while keeping Hive MCP available; agent_resume preserves this mode and agent_status reports it. Add writable_paths to allow Bash output in named absolute directories; paths must already exist and stay outside the worker's cwd and Git common directory. Claude file tools remain denied. The worker is locked to this project. Humans can watch with: tmux attach -t hive-main.",
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -604,6 +634,7 @@ export function registerAgents(server: McpServer): void {
           .optional()
           .describe("Display name; defaults to worker-N. This is how you address the worker later."),
         model: z.string().optional().describe("Passed as --model to the agent command."),
+        effort: z.enum(["low", "medium", "high", "xhigh", "max"]).optional().describe("Reasoning effort override. Codex accepts low, medium, high and xhigh; Claude also accepts max."),
         command: z
           .string()
           .optional()
@@ -618,6 +649,7 @@ export function registerAgents(server: McpServer): void {
           ),
         extra_args: z.array(z.string()).optional().describe("Extra CLI arguments."),
         read_only: z.boolean().optional().describe("Prevent local file writes and mutating shell commands while allowing Hive MCP tools. Only bare claude/codex executables. Extra args allow codex -c model_reasoning_effort=low|medium|high|xhigh, or claude --effort low|medium|high|xhigh|max; all other arguments are refused."),
+        writable_paths: writablePathsSchema.describe("Optional existing absolute directories where a read-only worker may write with Bash. Requires read_only: true and must not overlap its cwd or Git common directory."),
         todo_id: idParam
           .optional()
           .describe("The todo this worker is on, recorded as a link (a non-archived todo in the same project). Changes no todo status."),
@@ -651,6 +683,7 @@ export function registerAgents(server: McpServer): void {
         brief_path: z.string().optional(),
         codex_home: z.string().optional(),
         read_only: z.boolean().optional(),
+        writable_paths: z.array(z.string()).optional(),
         codex_instructions: z.string().optional(),
         ready: z.boolean().optional(),
         exited: z.boolean().optional(),
@@ -660,7 +693,7 @@ export function registerAgents(server: McpServer): void {
       },
     },
     (args) =>
-      run(async () => {
+      run(async () => { refuseReadOnlyAgentCaller("agent_spawn");
         const project = resolveProject(args.project_id);
         const parent = currentActor();
 
@@ -682,11 +715,7 @@ export function registerAgents(server: McpServer): void {
         }
 
         if (args.todo_id !== undefined) {
-          const linked = db
-            .prepare("SELECT archived_at FROM todos WHERE id = ? AND project_id = ?")
-            .get(args.todo_id, project.id) as { archived_at: string | null } | undefined;
-          if (!linked) throw new Error(`todo_id ${args.todo_id} is not a todo in project "${project.name}" (id ${project.id}).`);
-          if (linked.archived_at != null) throw new Error(`todo_id ${args.todo_id} is archived; unarchive it or link another todo.`);
+          validateAgentTodoLink(project.id, project.name, args.todo_id);
         }
         const omittedTodoWarning = args.todo_id === undefined && db
           .prepare("SELECT 1 FROM todos WHERE project_id = ? AND status = 'in_progress' AND archived_at IS NULL LIMIT 1")
@@ -734,6 +763,26 @@ export function registerAgents(server: McpServer): void {
         )) {
           throw new Error("read_only requires a bare claude or codex executable and no extra_args; launch overrides can bypass its restrictions.");
         }
+        if (args.effort && !["claude", "codex"].includes(harness.name)) {
+          throw new Error(`effort is not supported by ${harness.name}.`);
+        }
+        const extraArgs = args.extra_args ?? [];
+        const extraEffort = effortForAgent({ extra_args: JSON.stringify(extraArgs) } as AgentRow, harness.name);
+        if (args.effort && extraEffort && args.effort !== extraEffort) {
+          throw new Error(`effort "${args.effort}" conflicts with extra_args effort "${extraEffort}".`);
+        }
+        if (args.effort && harness.name === "codex") {
+          const remainingOverride = codexReasoningEffortOverride(splitCodexEffortArgs(extraArgs).args);
+          if (remainingOverride) {
+            throw new Error(`effort "${args.effort}" conflicts with unconverted extra_args override "${remainingOverride}".`);
+          }
+        }
+        const effort = args.effort ?? extraEffort;
+        const persistedExtraArgs = [...extraArgs];
+        if (args.effort && !extraEffort) persistedExtraArgs.push(...effortArgs(harness.name, args.effort));
+        else if (args.effort) effortArgs(harness.name, args.effort);
+        const launchExtraArgs = harness.name === "codex" ? splitCodexEffortArgs(persistedExtraArgs).args : persistedExtraArgs;
+        const writablePaths = normalizeWritablePaths(cwd, args.read_only ?? false, args.writable_paths);
         const mintsSession = harness.mintsSessionId;
 
         const sessionId = mintsSession && !requestsExistingSession(args.extra_args) ? randomUUID() : "";
@@ -760,7 +809,7 @@ export function registerAgents(server: McpServer): void {
           const briefPath = harness.briefDelivery ? writeAgentBrief(agentId, brief!) : undefined;
           let homeArgs: string[] = [];
           if (codexHomeKey) {
-            const home = ensureCodexHome({ key: codexHomeKey, actorId, serverEnv: agentIdentityEnv(actorId, name, project.path), cwd, brief: brief!, readOnly: args.read_only, includePostToolUse: projectConfig?.context_checkpoint_percent != null });
+            const home = ensureCodexHome({ key: codexHomeKey, actorId, serverEnv: agentIdentityEnv(actorId, name, project.path), cwd, brief: brief!, reasoningEffort: effort, readOnly: args.read_only, writablePaths, includePostToolUse: projectConfig?.context_checkpoint_percent != null });
             homeArgs = home.extraArgs;
             codexInstructionLayers = home.instructionLayers;
           }
@@ -772,10 +821,10 @@ export function registerAgents(server: McpServer): void {
             extraArgs: [
               ...homeArgs,
               ...(mintsSession
-                ? [...(sessionId ? ["--session-id", sessionId] : []), ...(args.extra_args ?? [])]
-                : (args.extra_args ?? [])),
+                ? [...(sessionId ? ["--session-id", sessionId] : []), ...launchExtraArgs]
+                : launchExtraArgs),
             ],
-            settingsPath: harness.briefDelivery ? ensureWorkerHooksFile(agentId, { readOnly: args.read_only, includePostToolUse: projectConfig?.context_checkpoint_percent != null }) : undefined,
+            settingsPath: harness.briefDelivery ? ensureWorkerHooksFile(agentId, { readOnly: args.read_only, writablePaths, includePostToolUse: projectConfig?.context_checkpoint_percent != null }) : undefined,
             briefPath,
           });
         };
@@ -804,8 +853,9 @@ export function registerAgents(server: McpServer): void {
             sessionId,
             codexHome: codexHomeKey,
             model: args.model,
-            extraArgs: args.extra_args,
+            extraArgs: persistedExtraArgs,
             readOnly: args.read_only,
+            writablePaths,
             todoId: args.todo_id,
             retainOnExit: harness.classifiesPaneScreen,
           });
@@ -863,6 +913,7 @@ export function registerAgents(server: McpServer): void {
         const receipt: Record<string, unknown> = {
           agent_id: agentId,
           ...(args.read_only ? { read_only: true } : {}),
+          ...(writablePaths ? { writable_paths: writablePaths } : {}),
           actor_id: actorId,
           name,
           tmux_target: target,
@@ -963,7 +1014,7 @@ export function registerAgents(server: McpServer): void {
       },
     },
     (args) =>
-      run(async () => {
+      run(async () => { refuseReadOnlyAgentCaller("agent_fork");
         const callerProject = resolveProject();
         const project = args.project_id === undefined ? callerProject : resolveProject(args.project_id);
         if (project.id !== callerProject.id) throw new Error("agent_fork is same-project only; source and child must belong to this session's project.");
@@ -1003,15 +1054,22 @@ export function registerAgents(server: McpServer): void {
             throw new Error(`cwd ${cwd} belongs to project "${cwdProject.name}" (id ${cwdProject.id}), not source project "${project.name}" (id ${project.id}).`);
           }
         }
+        if (harness.name === "codex" && realpathSync(cwd) !== realpathSync(source.cwd)) {
+          throw new Error(
+            "Codex workers cannot be forked into a different directory because Codex cannot verify saved permissions there. " +
+              "Fork in the source directory, or spawn a new Codex worker in the target directory with a handoff pad.",
+          );
+        }
         if (args.todo_id !== undefined) {
-          const linked = db.prepare("SELECT archived_at FROM todos WHERE id = ? AND project_id = ?").get(args.todo_id, project.id) as { archived_at: string | null } | undefined;
-          if (!linked) throw new Error(`todo_id ${args.todo_id} is not a todo in project "${project.name}" (id ${project.id}).`);
-          if (linked.archived_at != null) throw new Error(`todo_id ${args.todo_id} is archived; unarchive it or link another todo.`);
+          validateAgentTodoLink(project.id, project.name, args.todo_id);
         }
 
         const model = args.model ?? source.model ?? extractCommandFlag(source.command, "--model");
         const launchOptions = storedLaunchOptions(source.extra_args);
         const readOnly = args.read_only ?? launchOptions.readOnly;
+        const writablePaths = readOnly
+          ? validateStoredWritablePaths(cwd, launchOptions.writablePaths)
+          : undefined;
         const effort = args.effort ?? effortForAgent(source, harness.name);
         const forkEffort = effortArgs(harness.name, effort);
         const projectConfig = loadProjectYml(project.path).config;
@@ -1038,7 +1096,9 @@ export function registerAgents(server: McpServer): void {
               serverEnv: agentIdentityEnv(actorId, name, project.path),
               cwd,
               brief,
+              reasoningEffort: effort,
               readOnly,
+              writablePaths,
               includePostToolUse: projectConfig?.context_checkpoint_percent != null,
             });
             instructionLayers = home.instructionLayers;
@@ -1051,12 +1111,12 @@ export function registerAgents(server: McpServer): void {
               command: resolvedCommandPrefix(source.command) || "codex",
               model,
               displayName: name,
-              extraArgs: [...home.extraArgs, "-C", cwd, ...forkEffort, "fork", source.session_id],
+              extraArgs: [...home.extraArgs, "-C", cwd, ...(harness.name === "codex" ? [] : forkEffort), "fork", source.session_id],
             });
           }
 
           const briefPath = writeAgentBrief(agentId, brief);
-          const settingsPath = ensureWorkerHooksFile(agentId, { readOnly, includePostToolUse: projectConfig?.context_checkpoint_percent != null });
+          const settingsPath = ensureWorkerHooksFile(agentId, { readOnly, writablePaths, includePostToolUse: projectConfig?.context_checkpoint_percent != null });
           return workerCommandString({
             command: resolvedCommandPrefix(source.command) || "claude",
             model,
@@ -1068,6 +1128,7 @@ export function registerAgents(server: McpServer): void {
         };
 
         let spawned;
+        let forkServerPid: string | null = null;
         try {
           spawned = launchAgent({
             projectId: project.id,
@@ -1086,55 +1147,97 @@ export function registerAgents(server: McpServer): void {
             model,
             extraArgs: forkEffort,
             readOnly,
+            writablePaths,
             todoId: args.todo_id,
             forkedFromAgentId: source.id,
             forkedFromSessionId: source.session_id,
             retainOnExit: true,
           });
+          forkServerPid = paneServerState(spawned.target)?.serverPid ?? null;
         } catch (error) {
           if (codexHomeKey) rmSync(codexHomeDir(codexHomeKey), { recursive: true, force: true });
           throw error;
         }
 
-        const classifier = paneClassifierFor(source.command)!;
-        const readiness = await pollPaneReadiness(spawned.target, Math.max(0, deadline - Date.now()), classifier.hasInputBox);
-        if (harness.name === "codex") {
-          let found: { sessionId: string; transcriptPath: string } | null;
-          try {
-            found = await waitForCodexFork(codexHomeKey!, source.session_id, deadline);
-          } catch (error) {
+        try {
+          const classifier = paneClassifierFor(source.command)!;
+          const readiness = await pollPaneReadiness(spawned.target, Math.max(0, deadline - Date.now()), classifier.hasInputBox);
+          if (harness.name === "codex") {
+            let found: Awaited<ReturnType<typeof waitForCodexFork>>;
             try {
-              retireForkChild(project.id, spawned.agentId);
-            } catch (cleanupError) {
-              throw new Error(`Codex fork discovery failed (${String(error)}); child agent_id ${spawned.agentId} needs recovery (${String(cleanupError)}).`);
+              found = await waitForCodexFork(codexHomeKey!, source.session_id, deadline, spawned.target, forkServerPid);
+            } catch (error) {
+              try {
+                retireForkChild(project.id, spawned.agentId);
+              } catch (cleanupError) {
+                throw new Error(`Codex fork discovery failed (${String(error)}); child agent_id ${spawned.agentId} needs recovery (${String(cleanupError)}).`);
+              }
+              throw error;
             }
-            throw error;
-          }
-          if (!found) {
-            try {
-              retireForkChild(project.id, spawned.agentId);
-            } catch (cleanupError) {
-              throw new Error(`Codex fork session was not identified within ${PANE_READY_MS}ms; child agent_id ${spawned.agentId} needs recovery (${String(cleanupError)}).`);
+            if (found && "reissued" in found) {
+              const child = getAgentRow(project.id, spawned.agentId, "Call agent_list(include_closed: true).");
+              closeAgentRow(child.id, paneIdentity(child));
+              throw new Error(`Codex fork child agent_id ${spawned.agentId} pane ownership reissued: tmux server changed. No pane output was captured and no pane was removed.`);
             }
-            throw new Error(`Codex fork session was not identified within ${PANE_READY_MS}ms; child agent_id ${spawned.agentId} was retired.`);
+            if (found && "exitTail" in found) {
+              if (found.exitTail || !isRexTarget(spawned.target)) db.prepare("UPDATE agents SET exit_tail = ? WHERE id = ?").run(found.exitTail, spawned.agentId);
+              discardOrphanedPane(spawned.target);
+              retireForkChild(project.id, spawned.agentId);
+              throw new Error(`Codex fork child agent_id ${spawned.agentId} exited before it was ready. Pane output:\n${found.exitTail}`);
+            }
+            if (!found) {
+              try {
+                retireForkChild(project.id, spawned.agentId);
+              } catch (cleanupError) {
+                throw new Error(`Codex fork session was not identified within ${PANE_READY_MS}ms; child agent_id ${spawned.agentId} needs recovery (${String(cleanupError)}).`);
+              }
+              throw new Error(`Codex fork session was not identified within ${PANE_READY_MS}ms; child agent_id ${spawned.agentId} was retired.`);
+            }
+            const child = getAgentRow(project.id, spawned.agentId, "Call agent_list(include_closed: true).");
+            if (!stillOwnsPane(child, "agent_fork session discovery")) {
+              retireForkChild(project.id, spawned.agentId);
+              throw new Error(`Codex fork child agent_id ${spawned.agentId} no longer owns its pane.`);
+            }
+            const bound = db.prepare(
+              "UPDATE agents SET session_id = ?, transcript_path = ? WHERE id = ? AND status = 'running' AND tmux_target = ? AND tmux_socket = ? AND pane_pid = ? AND session_id = '' AND forked_from_session_id = ?",
+            ).run(found.sessionId, found.transcriptPath, child.id, child.tmux_target, child.tmux_socket, child.pane_pid, source.session_id);
+            if (bound.changes !== 1) {
+              retireForkChild(project.id, spawned.agentId);
+              throw new Error(`Codex fork identity could not be bound to child agent_id ${spawned.agentId}; the child was retired.`);
+            }
+            const choice = readiness === "ready" ? classifier.choiceCheck(spawned.target) : { awaitingChoice: null, tail: "" };
+            return {
+              agent_id: spawned.agentId,
+              actor_id: spawned.actorId,
+              name,
+              tmux_target: spawned.target,
+              forked_from_agent_id: source.id,
+              forked_from_session_id: source.session_id,
+              session_id: found.sessionId,
+              ready: readiness === "ready" && choice.awaitingChoice !== true,
+              permission_note: "Claude Code process-scoped permission grants are not copied to a fork; approve them again in the child if prompted.",
+              ...(readiness !== "ready" || choice.awaitingChoice === true ? {
+                note: readiness === "timeout" ? "The child session was found, but its pane did not reach a classifiable input box before the readiness deadline." : "The child session was found, but the pane is waiting on a choice. Clear it before sending an assignment.",
+                tail: choice.tail || capturePaneQuietly(spawned.target),
+              } : {}),
+            };
           }
+
+          let tail: string | undefined;
+          let exited = false;
+          let dialog = false;
           if (readiness === "gone") {
-            retireForkChild(project.id, spawned.agentId);
-            throw new Error(`Codex fork child agent_id ${spawned.agentId} exited before it became ready.`);
+            exited = true;
+            tail = captureFinalScreen(spawned.target, 30);
+            if (tail || !isRexTarget(spawned.target)) db.prepare("UPDATE agents SET exit_tail = ? WHERE id = ?").run(tail, spawned.agentId);
+            discardOrphanedPane(spawned.target);
+          } else if (readiness === "ready") {
+            const choice = classifier.choiceCheck(spawned.target);
+            dialog = choice.awaitingChoice === true;
+            if (dialog) tail = choice.tail;
+          } else {
+            tail = capturePaneQuietly(spawned.target);
           }
-          const child = getAgentRow(project.id, spawned.agentId, "Call agent_list(include_closed: true).");
-          if (!stillOwnsPane(child, "agent_fork session discovery")) {
-            retireForkChild(project.id, spawned.agentId);
-            throw new Error(`Codex fork child agent_id ${spawned.agentId} no longer owns its pane.`);
-          }
-          const bound = db.prepare(
-            "UPDATE agents SET session_id = ?, transcript_path = ? WHERE id = ? AND status = 'running' AND tmux_target = ? AND tmux_socket = ? AND pane_pid = ? AND session_id = '' AND forked_from_session_id = ?",
-          ).run(found.sessionId, found.transcriptPath, child.id, child.tmux_target, child.tmux_socket, child.pane_pid, source.session_id);
-          if (bound.changes !== 1) {
-            retireForkChild(project.id, spawned.agentId);
-            throw new Error(`Codex fork identity could not be bound to child agent_id ${spawned.agentId}; the child was retired.`);
-          }
-          const choice = readiness === "ready" ? classifier.choiceCheck(spawned.target) : { awaitingChoice: null, tail: "" };
           return {
             agent_id: spawned.agentId,
             actor_id: spawned.actorId,
@@ -1142,43 +1245,20 @@ export function registerAgents(server: McpServer): void {
             tmux_target: spawned.target,
             forked_from_agent_id: source.id,
             forked_from_session_id: source.session_id,
-            session_id: found.sessionId,
-            ready: readiness === "ready" && choice.awaitingChoice !== true,
+            session_id: childSessionId,
+            ready: readiness === "ready" && !dialog,
             permission_note: "Claude Code process-scoped permission grants are not copied to a fork; approve them again in the child if prompted.",
-            ...(readiness !== "ready" || choice.awaitingChoice === true ? {
-              note: readiness === "timeout" ? "The child session was found, but its pane did not reach a classifiable input box before the readiness deadline." : "The child session was found, but the pane is waiting on a choice. Clear it before sending an assignment.",
-              tail: choice.tail || capturePaneQuietly(spawned.target),
-            } : {}),
+            ...(exited ? { note: "The forked session was created, but its pane exited before becoming ready.", tail } : dialog ? { note: "The forked session is waiting on a choice. Clear it before sending an assignment.", tail } : readiness === "timeout" ? { note: "The forked session was created, but its pane did not reach a classifiable input box before the readiness deadline.", tail } : {}),
           };
+        } finally {
+          if (spawned.retainedWindow && forkServerPid) {
+            let currentServerPid: string | null = null;
+            try {
+              currentServerPid = windowServerPid(spawned.retainedWindow);
+            } catch {}
+            if (currentServerPid === forkServerPid) setRemainOnExit(spawned.retainedWindow, false);
+          }
         }
-
-        let tail: string | undefined;
-        let exited = false;
-        let dialog = false;
-        if (readiness === "gone") {
-          exited = true;
-          tail = captureFinalScreen(spawned.target, 30);
-          if (tail || !isRexTarget(spawned.target)) db.prepare("UPDATE agents SET exit_tail = ? WHERE id = ?").run(tail, spawned.agentId);
-          discardOrphanedPane(spawned.target);
-        } else if (readiness === "ready") {
-          const choice = classifier.choiceCheck(spawned.target);
-          dialog = choice.awaitingChoice === true;
-          if (dialog) tail = choice.tail;
-        } else {
-          tail = capturePaneQuietly(spawned.target);
-        }
-        return {
-          agent_id: spawned.agentId,
-          actor_id: spawned.actorId,
-          name,
-          tmux_target: spawned.target,
-          forked_from_agent_id: source.id,
-          forked_from_session_id: source.session_id,
-          session_id: childSessionId,
-          ready: readiness === "ready" && !dialog,
-          permission_note: "Claude Code process-scoped permission grants are not copied to a fork; approve them again in the child if prompted.",
-          ...(exited ? { note: "The forked session was created, but its pane exited before becoming ready.", tail } : dialog ? { note: "The forked session is waiting on a choice. Clear it before sending an assignment.", tail } : readiness === "timeout" ? { note: "The forked session was created, but its pane did not reach a classifiable input box before the readiness deadline.", tail } : {}),
-        };
       }),
   );
 
@@ -1212,7 +1292,7 @@ export function registerAgents(server: McpServer): void {
       },
     },
     (args) =>
-      run(async () => {
+      run(async () => { refuseReadOnlyAgentCaller("agent_resume");
         const project = resolveProject(args.project_id);
         const agent = findClosedAgent(project.id, args);
         const receipt = await resumeWorker(project.id, agent.id, { parentActor: currentActor() });
@@ -1507,6 +1587,48 @@ export function registerAgents(server: McpServer): void {
           retitled,
           ...(heldNote ? { note: heldNote, tail: heldTail } : {}),
         };
+      }),
+  );
+
+  server.registerTool(
+    "agent_update",
+    {
+      description:
+        "Set or clear a running worker's todo link without changing any todo status or typing into its pane. Pass a non-archived todo in this project to link or relink, or null to unlink.",
+      annotations: {
+        readOnlyHint: false,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
+      inputSchema: {
+        name: agentNameParam,
+        agent_id: agentIdParam,
+        todo_id: idParam.nullable().describe("The same-project, non-archived todo to link, or null to clear the link."),
+        project_id: projectIdParam,
+      },
+      outputSchema: {
+        agent_id: idParam,
+        todo_id: idParam.nullable(),
+        previous_todo_id: idParam.nullable(),
+      },
+    },
+    (args) =>
+      run(async () => {
+        const project = resolveProject(args.project_id);
+        const agent = findAgent(project.id, args);
+        if (agent.kind === LEAD_KIND) {
+          throw new Error(`Agent ${agent.id} ("${agent.name}") is this project's lead session; agent_update only accepts a worker.`);
+        }
+        if (agent.status !== "running") {
+          throw new Error(`Agent ${agent.id} ("${agent.name}") is closed and cannot be updated.`);
+        }
+        if (args.todo_id !== null) validateAgentTodoLink(project.id, project.name, args.todo_id);
+        const changed = db
+          .prepare("UPDATE agents SET todo_id = ? WHERE id = ? AND status = 'running' RETURNING todo_id")
+          .get(args.todo_id, agent.id) as { todo_id: number | null } | undefined;
+        if (!changed) throw new Error(`Agent ${agent.id} ("${agent.name}") is closed and cannot be updated.`);
+        return { agent_id: agent.id, todo_id: changed.todo_id, previous_todo_id: agent.todo_id };
       }),
   );
 
@@ -1844,7 +1966,7 @@ export function registerAgents(server: McpServer): void {
             // reach the pane naming a row that does not exist yet, which is worse than the orphan row a
             // failed paste leaves behind.
             const { id } = storeLeadMessage(project.id, currentActor(), agent.id, args.text);
-            const pointer = renderLeadPointer(id, args.text, tag);
+            const pointer = `${renderLeadPointer(id, args.text, tag)}${submitting ? storedWorkerContextSuffix(id) : ""}`;
             shortened = {
               message_id: id,
               note: shortenedSendNote(id, pointer.length),
@@ -2180,9 +2302,15 @@ export function registerAgents(server: McpServer): void {
         if (agent.kind === "agent" && !markWorkerRetirementIntent(agent.id, paneIdentity(agent))) {
           throw new Error(`Agent ${agent.id} changed before its close intent was recorded. Nothing was changed.`);
         }
-        if (live) killAgentPane(agent.tmux_target);
-
-        const closed = closeAgentRowWithLeases(agent.id, paneIdentity(agent));
+        const closed = (() => {
+          if (live && agent.kind === "agent") markWorkerStopping(agent, currentActor());
+          try {
+            if (live) killAgentPane(agent.tmux_target);
+            return closeWithWatchCursors(agent);
+          } finally {
+            if (live && agent.kind === "agent") clearStoppingMarker(agent.project_id, agent.id);
+          }
+        })();
         if (!closed.closed) {
 
           const after = getAgentRow(project.id, agent.id, "Call agent_list(include_closed: true).");

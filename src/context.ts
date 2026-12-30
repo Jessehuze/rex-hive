@@ -425,6 +425,7 @@ export const QUEEN_REACH: Readonly<Record<string, QueenReach>> = {
   agent_fork: "home",
   agent_park: "home",
   agent_rename: "home",
+  agent_update: "home",
   agent_close: "home",
   project_select: "select",
   project_add: "global",
@@ -557,3 +558,21 @@ function queenRefusal(operation: string, targetProjectId: number | null, problem
 }
 
 export const HUMAN_ACTOR_PREFIX = "user:";
+
+export function refuseReadOnlyAgentCaller(verb: "agent_spawn" | "agent_fork" | "agent_resume"): void {
+  const actorId = process.env.HIVE_AGENT_ID;
+  if (!actorId) return;
+  const row = db
+    .prepare("SELECT extra_args FROM agents WHERE actor_id = ? ORDER BY (status = 'running') DESC, id DESC LIMIT 1")
+    .get(actorId) as { extra_args: string | null } | undefined;
+  if (!row?.extra_args) return;
+
+  let options: unknown;
+  try {
+    options = JSON.parse(row.extra_args);
+  } catch {
+    return;
+  }
+  if (options == null || typeof options !== "object" || (options as { read_only?: unknown }).read_only !== true) return;
+  throw new Error(`${verb} refused: a read-only worker cannot start or revive agents. Ask your lead.`);
+}

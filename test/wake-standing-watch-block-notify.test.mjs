@@ -50,6 +50,7 @@ describe(
       await until(async () => blockNoticesNaming("standing-block-stuck").length > 0, 20000);
       const filed = blockNoticesNaming("standing-block-stuck");
       assert.equal(filed.length, 1, "the standing watch must file exactly one notice about this block");
+      assert.match(filed[0].minted_by, /^pid \d+, .+$/);
       assert.equal(filed[0].deliver_pane, owner.tmux_target, "delivered to the watch's own owner");
       assert.match(filed[0].body, /Standing watch #/, "and it says what kind of watch it is");
       assert.match(

@@ -13,7 +13,7 @@ const FACADE_NAMES = [
   "paneCurrentCommand", "paneTitle", "inputBoxSnapshot", "inputBoxState", "claudeTrailerView",
   "paneChoiceCheck", "paneAwaitingChoice", "codexInputBoxState", "codexTrailerView", "codexPaneChoiceCheck",
   "pollPaneReadiness", "waitForPaneInput", "waitForPaneEstablished", "setRemainOnExit", "captureFinalScreen",
-  "foreignSocket", "adoptableWindow", "appendGlobalHook", "applyLayout", "claimInitialWindow",
+  "foreignSocket", "paneServerState", "adoptableWindow", "appendGlobalHook", "applyLayout", "claimInitialWindow",
   "codexPaneHasInputBox", "configureHiveWindow", "createWindow", "crossServerRefusal", "ensureAttached",
   "ensureSession", "findProcessesWindow", "findProjectWindow", "globalHooks", "listOwnedWindows",
   "makeProcessesWindow", "orphanScratchServers", "paneHasInputBox", "paneIsAloneInWindow", "paneVisibility",
@@ -25,7 +25,7 @@ const FACADE_WRAPPERS = [
   "callerPane", "callerSocket", "callerTmuxTmpDir", "insideTerminal", "killPane", "killWindow", "splitPane",
   "respawnPane", "attachInteractive", "createBareWindow", "renameWindow", "listPaneIds", "paneWindowStamps",
   "joinPane", "breakPane", "swapPane", "sendKeys", "interruptPane", "terminalVersion", "serverEnvironment",
-  "listSessionNames", "sessionClients", "listWindowOwnership", "showOption",
+  "listSessionNames", "windowServerPid", "sessionClients", "listWindowOwnership", "showOption",
 ];
 
 const IMPORT_ALLOWLIST = [];

@@ -21,6 +21,7 @@ const EXPECTED_TOOL_NAMES = [
   "agent_send",
   "agent_spawn",
   "agent_status",
+  "agent_update",
   "help",
   "kv_delete",
   "kv_get",

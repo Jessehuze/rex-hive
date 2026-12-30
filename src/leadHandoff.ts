@@ -31,6 +31,7 @@ import { type LeadSafetySnapshot, type LeadTurnState, readLeadSafetySnapshot } f
 import type { LeadTurnBudget } from "./projectYml.js";
 import { readTurnCount } from "./turnCount.js";
 import { describeOneTask, liveBackgroundTasks } from "./backgroundTasks.js";
+import { DELIVERED_BY } from "./version.js";
 
 // Tests read these through this module; the leaf owns them.
 export {
@@ -412,10 +413,10 @@ const recordHandoffWait = db.transaction((row: HandoffRow, lead: LeadForHandoff 
       "or keep them running and the handoff waits until they end.\n" +
       tasks.map(describeOneTask).sort().join("\n");
     const notice = db.prepare(
-      `INSERT INTO wakes (project_id, owner, body, kind, deliver_actor, deliver_pane, due_at)
-       SELECT ?, ?, ?, 'delay', actor_id, tmux_target, datetime('now') FROM agents
+      `INSERT INTO wakes (project_id, owner, body, kind, deliver_actor, deliver_pane, due_at, minted_by)
+       SELECT ?, ?, ?, 'delay', actor_id, tmux_target, datetime('now'), ? FROM agents
         WHERE id = ? AND status = 'running' AND pane_pid = ? AND tmux_target = ? RETURNING id`,
-    ).get(current.project_id, lead.actor_id, body, lead.id, current.predecessor_pane_pid, current.pane_target) as { id: number } | undefined;
+    ).get(current.project_id, lead.actor_id, body, DELIVERED_BY, lead.id, current.predecessor_pane_pid, current.pane_target) as { id: number } | undefined;
     if (notice !== undefined) {
       saved.last_key = key;
       saved.notice_id = notice.id;
