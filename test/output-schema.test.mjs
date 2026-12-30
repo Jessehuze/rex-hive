@@ -10,6 +10,7 @@ const EXPECTED_OUTPUT_SCHEMA_TOOLS = [
   "agent_close",
   "agent_park",
   "agent_rename",
+  "agent_update",
   "agent_resume",
   "agent_fork",
   "agent_spawn",

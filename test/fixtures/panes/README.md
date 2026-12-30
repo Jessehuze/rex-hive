@@ -9,6 +9,10 @@ live pane; none of these were typed by hand. See todo 68 / issue #27 / #30.
   `waitForPaneInput` polls for does not exist in this version's chrome.
 - `folder-trust-dialog.txt` — the folder-trust prompt shown on first launch
   in an unrecognised directory.
+- `folder-trust-dialog-lowercase-hints.txt` — a lower-case footer variant of
+  the folder-trust screen, using Claude Code 2.1.341's exact
+  `enter to confirm · esc to cancel` hint. The body comes from the captured
+  2.1.220 screen; only the footer's casing changes.
 - `model-picker-dialog.txt` — the `/model` picker.
 - `busy-mid-turn.txt` — mid-turn, streaming a response, no dialog. This is
   the case that must read as "not a dialog": busy is fine, modal is not.
@@ -477,28 +481,25 @@ the one that will tell you.
   Moving `paneHasInputBox` to the raw window turns all three height
   assertions red.
 
-  **This file is also a producer of the fail-open residual the dialog half
-  now carries at a wider band** (`.claude/rules/tmux-and-panes.md`, "The
-  window belongs to the HALF"). A non-claude pane showing this box reads
-  box-present, so a `CHOICE_DIALOG` match there reads as no dialog. That
-  residual is todo 399's and is accepted; what this lane added is a file in
-  the corpus that reaches it at the new band. Worth knowing before you `cat`
-  a fixture into a worker's own pane.
+  **These fixtures exercise different cases now.** The tall-pending fixture
+  quotes `Esc to cancel` as prose, so the footer-shaped `CHOICE_DIALOG` does
+  not match it. The stray-window fixture contains the footer-shaped
+  `enter to confirm · esc to cancel` line 36 rows above the last non-blank
+  row. The 18-row tail ignores it; widening that window makes the pane test
+  fail. The stray pane has no Claude chrome or input box, so it does not
+  demonstrate the fail-open residual.
 
-- `stray-esc-above-the-narrow-window.txt` — SYNTHETIC, and the fixture for the
-  half of the split that did NOT move. A worker's own bash pane: it grepped
-  `Esc to cancel` out of `src/tmux.ts`, which is what a worker on the dialog
-  lane does, then carried on working. No claude chrome anywhere on it, and
-  deliberately no rule or prompt row near the bottom, so the box anchor cannot
-  be what answers. The quote sits 36 rows above the last non-blank row:
-  OUTSIDE the narrow window the footer half reads, INSIDE the raw one.
+  That residual still exists when a non-Claude pane shows a footer-shaped hint
+  alongside a box that `inputBoxOnScreen` recognizes. The box check suppresses
+  the dialog result in that case.
 
-  It exists because the footer half staying narrow is a DECISION, and a
-  decision defended only in prose is one a later refactor removes for looking
-  arbitrary. Shipped, this pane reads no dialog. Hand the footer half the raw
-  window and it reads a permanent unclearable dialog on a pane with nothing on
-  it — `agent_send`'s text path refusing forever, every wake held, and no
-  claude chrome ever coming to falsify it.
+- `stray-esc-above-the-narrow-window.txt` — SYNTHETIC. A bash pane prints a
+  footer-shaped line from earlier output, then continues working. It has no
+  Claude chrome, input box, or nearby prompt row. The hint sits 36 rows above
+  the last non-blank row, outside the 18-row tail but inside a widened one.
+  This pins the dialog detector's window boundary: the pane reads no dialog at
+  the current width, and the classifier test fails if the window includes the
+  hint.
 
   Its discriminating power is a row OFFSET, which makes it more fragile than
   anything else here: ten more lines at the bottom of the transcript move the

@@ -18,6 +18,7 @@ import {
   renderLeadMessage,
   senderTag,
   shortenedSendNote,
+  storedWorkerContextSuffix,
   storeLeadMessage,
   type MessageMethod,
   type MessageStatus,
@@ -137,7 +138,7 @@ function stamp(id: number, column: "typed_at" | "fallback_claimed_at"): void {
 }
 
 function socketText(id: number, text: string, tag: string): string {
-  return `${renderLeadMessage(id, text, tag)}\n\n${SOCKET_MESSAGE_FOOTER}`;
+  return `${renderLeadMessage(id, text, tag)}${storedWorkerContextSuffix(id)}\n\n${SOCKET_MESSAGE_FOOTER}`;
 }
 
 type FallbackOutcome =
@@ -277,7 +278,7 @@ async function paneFallback(original: DeliveryRow, snapshot?: AliveSnapshot | nu
       await sendText(
         pane,
         target.kind === "lead"
-          ? renderLeadMessage(row.id, row.text, row.sender_tag ?? "", row.socket_attempt_at !== null)
+          ? `${renderLeadMessage(row.id, row.text, row.sender_tag ?? "", row.socket_attempt_at !== null)}${storedWorkerContextSuffix(row.id)}`
           : `${row.sender_tag ?? ""}${row.text}`,
         true,
         () => {

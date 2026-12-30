@@ -1,4 +1,5 @@
 import { db } from "./db.js";
+import { currentActor } from "./context.js";
 import { matchesAnyTag, parseTags } from "./result.js";
 import { fallbackSlug } from "./slug.js";
 import { OPEN_BLOCKERS_FROM_WHERE } from "./todoScope.js";
@@ -35,6 +36,17 @@ export function getTodo(projectId: number, todoId: number): TodoRow {
     .get(projectId, todoId) as TodoRow | undefined;
   if (!row) throw new Error(`No todo with id ${todoId} in project ${projectId}. Call todo_list.`);
   return row;
+}
+
+export function addTodoComment(projectId: number, todoId: number, body: string): number {
+  const todo = getTodo(projectId, todoId);
+  return db.transaction(() => {
+    const info = db
+      .prepare("INSERT INTO todo_comments (todo_id, author, body) VALUES (?, ?, ?)")
+      .run(todo.id, currentActor(), body);
+    db.prepare("UPDATE todos SET updated_at = datetime('now') WHERE id = ?").run(todo.id);
+    return Number(info.lastInsertRowid);
+  }).immediate();
 }
 
 export interface TodoSummary {

@@ -33,6 +33,7 @@ describe(
       assert.equal(notices[0].deliver_pane, owner.tmux_target, "delivered to the owner's pane");
       assert.match(notices[0].body, /block-notify-stuck/, "naming the blocked worker");
       assert.match(notices[0].body, /cannot go idle/, "and saying why the wake is not firing");
+      assert.match(notices[0].minted_by, /^pid \d+, .+$/);
       assert.equal(
         notices[0].parent_wake_id,
         wakeId,

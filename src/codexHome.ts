@@ -18,11 +18,13 @@ import { fileURLToPath } from "node:url";
 import { parse as parseToml } from "smol-toml";
 import { gitPrimaryRoot } from "./context.js";
 import { storeDir } from "./dataDir.js";
+import { db } from "./db.js";
 import { hookEntry } from "./hooks.js";
 import { harnessFor } from "./harnesses.js";
 import { shellQuote } from "./tmux.js";
+import { stableInterpreter } from "./dispatcher.js";
+import { resolveCodexRolloutRetention } from "./globalConfig.js";
 import type { AgentRow } from "./agentRecords.js";
-
 export interface CodexHomeInput {
   key: string;
   actorId: string;
@@ -31,6 +33,7 @@ export interface CodexHomeInput {
   serverEnv?: Record<string, string>;
   cwd: string;
   brief: string;
+  reasoningEffort?: string;
 
   // Tests only; production never sets it, so it resolves to the real ~/.codex/auth.json.
   authSource?: string;
@@ -44,6 +47,33 @@ export interface CodexHomeInput {
   lead?: boolean;
   includePostToolUse?: boolean;
   readOnly?: boolean;
+  writablePaths?: string[];
+}
+
+function codexWritablePermissionLines(writablePaths: string[]): string[] {
+  return [
+    'default_permissions = "hive-read-only"',
+    "",
+    "[permissions.hive-read-only.filesystem]",
+    '":root" = "read"',
+    ...writablePaths.map((path) => `${tomlString(path)} = "write"`),
+    "",
+  ];
+}
+
+export function assertCodexWritableProfile(key: string, writablePaths: string[]): void {
+  const configPath = join(codexHomeDir(key), "config.toml");
+  let config: Record<string, unknown>;
+  try {
+    config = parseToml(readFileSync(configPath, "utf8")) as Record<string, unknown>;
+  } catch {
+    throw new Error("Codex writable permission profile is missing or invalid; refusing to resume.");
+  }
+  const filesystem = (config.permissions as { "hive-read-only"?: { filesystem?: unknown } } | undefined)?.["hive-read-only"]?.filesystem;
+  const expected = Object.fromEntries([[":root", "read"], ...writablePaths.map((path) => [path, "write"])]);
+  if (config.default_permissions !== "hive-read-only" || JSON.stringify(filesystem) !== JSON.stringify(expected)) {
+    throw new Error("Codex writable permission profile does not match the stored writable paths; refusing to resume.");
+  }
 }
 
 export function codexHomeDir(key: string): string {
@@ -256,7 +286,7 @@ function tomlEscape(s: string, { allowLiteralNewline }: { allowLiteralNewline: b
 // environments hookEntry already warns about.
 function kickoffHookEntry(): { hooks: { type: string; command: string }[] } {
   const kickoffScript = join(dirname(fileURLToPath(import.meta.url)), "kickoff.js");
-  const node = shellQuote(process.execPath);
+  const node = shellQuote(stableInterpreter());
   return { hooks: [{ type: "command", command: `${node} ${shellQuote(kickoffScript)} --codex` }] };
 }
 
@@ -333,6 +363,15 @@ function mcpEnvTable(env: Record<string, string>): string[] {
   return [`[mcp_servers.hive.env]`, ...entries.map(([k, v]) => `${k} = ${tomlString(v)}`), ""];
 }
 
+export function addCodexReasoningEffortIfMissing(key: string, effort: string | undefined): void {
+  if (!effort) return;
+  const path = join(codexHomeDir(key), "config.toml");
+  if (!existsSync(path)) return;
+  const current = readFileSync(path, "utf8");
+  if (current.split(/\r?\n/).some((line) => line.startsWith("model_reasoning_effort"))) return;
+  writeFileSync(path, `model_reasoning_effort = ${tomlString(effort)}\n${current}`);
+}
+
 // Resume reuses a home written at spawn, so its env table can predate a rename or this fix itself.
 export function refreshCodexMcpEnv(key: string, env: Record<string, string>): void {
   const path = join(codexHomeDir(key), "config.toml");
@@ -347,6 +386,7 @@ export function refreshCodexMcpEnv(key: string, env: Record<string, string>): vo
 // accepted silently, delivered to nobody. See tmux-and-panes.md, "the brief-delivery TOML trap".
 function configToml(input: {
   developerInstructions: string;
+  reasoningEffort?: string;
   projectRoot: string;
   nodeBin: string;
   indexJs: string;
@@ -354,6 +394,7 @@ function configToml(input: {
   statusLine: string[];
   modelContextWindow: number | null;
   modelAutoCompactTokenLimit: number | null;
+  writablePaths?: string[];
 }): string {
   return (
     [
@@ -361,11 +402,13 @@ function configToml(input: {
       // hive's own default, not copied: without it a worker in an AGENTS.md-less project reads no
       // project doc at all.
       `project_doc_fallback_filenames = ${tomlStringArray(["CLAUDE.md"])}`,
+      ...(input.reasoningEffort ? [`model_reasoning_effort = ${tomlString(input.reasoningEffort)}`] : []),
       // Copied when set, never defaulted: hive cannot choose a context window on anyone's behalf.
       ...(input.modelContextWindow !== null ? [`model_context_window = ${input.modelContextWindow}`] : []),
       ...(input.modelAutoCompactTokenLimit !== null
         ? [`model_auto_compact_token_limit = ${input.modelAutoCompactTokenLimit}`]
         : []),
+      ...(input.writablePaths ? codexWritablePermissionLines(input.writablePaths) : []),
       "",
       `[projects.${tomlString(input.projectRoot)}]`,
       `trust_level = "trusted"`,
@@ -384,16 +427,16 @@ function configToml(input: {
 }
 
 // Pure on purpose: agent_resume reuses it against an EXISTING home, so it must not write.
-export function codexLaunchArgs(cwd: string, readOnly = false): string[] {
-  const root = gitPrimaryRoot(cwd);
-  const commonDir = root ? join(root, ".git") : null;
+export function codexLaunchArgs(_cwd: string, readOnly = false, writablePaths?: string[]): string[] {
   return [
     // Declining review of hive's OWN generated hooks.json, not a stranger's - see the reference.
     "--dangerously-bypass-hook-trust",
     // NOT parity with claude's posture, and --add-dir is NOT containment - see the reference.
-    ...(readOnly ? ["--sandbox", "read-only", "-c", 'approval_policy="never"'] : ["--dangerously-bypass-approvals-and-sandbox"]),
-    // Inert alongside the flag above, kept because its value seeds [projects.<root>] trust.
-    ...(commonDir && !readOnly ? ["--add-dir", commonDir] : []),
+    ...(readOnly
+      ? writablePaths
+        ? ["--ask-for-approval", "never"]
+        : ["--sandbox", "read-only", "--ask-for-approval", "never"]
+      : ["--dangerously-bypass-approvals-and-sandbox"]),
   ];
 }
 
@@ -485,17 +528,95 @@ export function ensureCodexHome(
     join(home, "config.toml"),
     configToml({
       developerInstructions,
+      reasoningEffort: input.reasoningEffort,
       projectRoot,
-      nodeBin: process.execPath,
+      nodeBin: stableInterpreter(),
       indexJs,
       serverEnv: { ...input.serverEnv, HIVE_AGENT_ID: input.actorId },
       statusLine,
       modelContextWindow,
       modelAutoCompactTokenLimit,
+      writablePaths: input.writablePaths,
     }),
   );
 
   const instructionLayers = [...(hasGlobal ? ["global"] : []), ...(localOverride ? ["local"] : [])];
 
-  return { extraArgs: codexLaunchArgs(input.cwd, input.readOnly), hooksWired, instructionLayers };
+  return { extraArgs: codexLaunchArgs(input.cwd, input.readOnly, input.writablePaths), hooksWired, instructionLayers };
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const ROLLOUT_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
+let lastRolloutSweepAt = Number.NEGATIVE_INFINITY;
+
+export function codexRolloutKeepDays(): number {
+  return resolveCodexRolloutRetention().days ?? 0;
+}
+
+function latestTreeMtime(path: string): number | null {
+  let info;
+  try {
+    info = lstatSync(path);
+  } catch {
+    return null;
+  }
+  if (info.isSymbolicLink()) return null;
+  let latest = info.mtimeMs;
+  if (info.isDirectory()) {
+    let entries;
+    try {
+      entries = readdirSync(path, { withFileTypes: true });
+    } catch {
+      return null;
+    }
+    for (const entry of entries) {
+      const child = latestTreeMtime(join(path, entry.name));
+      if (child === null) return null;
+      latest = Math.max(latest, child);
+    }
+  } else if (!info.isFile()) {
+    return null;
+  }
+  return latest;
+}
+
+export function reapExpiredCodexRollouts(nowMs = Date.now()): void {
+  if (nowMs - lastRolloutSweepAt < ROLLOUT_SWEEP_INTERVAL_MS) return;
+  lastRolloutSweepAt = nowMs;
+
+  const keepDays = codexRolloutKeepDays();
+  if (keepDays === 0) return;
+
+  let root: string;
+  let keys;
+  try {
+    root = join(storeDir(), "codex-rollouts");
+    const rootInfo = lstatSync(root);
+    if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) return;
+    keys = readdirSync(root, { withFileTypes: true });
+  } catch {
+    return;
+  }
+
+  const cutoff = nowMs - keepDays * DAY_MS;
+  for (const entry of keys) {
+    if (!entry.isDirectory()) continue;
+    const key = entry.name;
+    const path = join(root, key);
+    try {
+      db.transaction(() => {
+        if (db.prepare("SELECT 1 FROM agents WHERE codex_home = ? LIMIT 1").get(key)) return;
+        try {
+          lstatSync(codexHomeDir(key));
+          return;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") return;
+        }
+        const latest = latestTreeMtime(path);
+        if (latest !== null && latest < cutoff) rmSync(path, { recursive: true, force: true });
+      }).immediate();
+    } catch {
+      // One unreadable or failing candidate cannot block later keys.
+    }
+  }
 }

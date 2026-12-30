@@ -1,6 +1,6 @@
 {
   "name": "@cmgmyr/hive",
-  "version": "1.15.4",
+  "version": "1.15.7",
   "description": "Run a crew of Claude Code and Codex workers from one lead session: visible tmux panes, exact state from hooks, one local SQLite store.",
   "type": "module",
   "bin": {
@@ -56,7 +56,7 @@
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",
     "@types/node": "^26.6.3",
-    "typescript": "^7.0.2"
+    "typescript": "^7.1.2"
   },
   "allowScripts": {
     "better-sqlite3@13.0.3": false

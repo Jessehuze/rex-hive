@@ -13,6 +13,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  statSync,
   unlinkSync,
   writeFileSync,
   writeSync,
@@ -48,18 +49,23 @@ import {
   dispatcherScript,
   durabilityLines,
   firstHiveOnPath,
+  homebrewUpgradeReplacement,
   linkedWorktreePin,
   pathAdvice,
   repinCommand,
   readDispatcher,
+  sameInterpreter,
+  stableInterpreter,
 } from "./dispatcher.js";
 import {
   codexConfigPath,
   codexHiveRegistrations,
   codexRegistrationProblem,
+  codexRegistrationUpgradeLines,
   hiveRegistrations,
   registrationOffer,
   registrationProblem,
+  registrationUpgradeLines,
   type McpRegistration,
 } from "./mcpConfig.js";
 import { DEFAULT_DATA_DIR, storeDir } from "./dataDir.js";
@@ -87,7 +93,7 @@ import {
   takeRegistrationNotice,
   type Project,
 } from "./context.js";
-import { confirmQueenWrite, listQueenAudit } from "./queenAudit.js";
+import { commitQueenStateWrite, confirmQueenWrite, listQueenAudit } from "./queenAudit.js";
 import { formatRowCounts, projectRowCounts, removeProject } from "./projectRemove.js";
 import { ensureHooksFile, ensureLeadHooksFile } from "./hooks.js";
 import { errorMessage, registrationNoticeText, withTrailingNewline } from "./result.js";
@@ -253,6 +259,7 @@ import { handoffStatusSegment } from "./leadHandoff.js";
 import { cmdLeadHandoff, runHandoffGrace, runHandoffStart } from "./leadHandoffCli.js";
 import { harnessFor, hasTranscriptSignal, paneClassifierFor, transcriptDirFor } from "./harnesses.js";
 import { codexHomeDir, codexInstructionsPhrase, ensureCodexHome, reapCodexHome } from "./codexHome.js";
+import { resolveCodexRolloutRetention } from "./globalConfig.js";
 import { FIRST_MESSAGE_SHA_ENV, firstMessageDigest } from "./firstMessage.js";
 import {
   ageSecondsSince,
@@ -288,6 +295,7 @@ import {
   type ProfileFileStatus,
 } from "./profiles.js";
 import {
+  addTodoComment,
   getTodoDetail,
   listTodoSummaries,
   type TodoDetail,
@@ -369,6 +377,8 @@ ${rex ? `  hive setup --terminal <t>  tmux|rex: the terminal a new lead starts i
   hive todos [--all] [--status <s>] [--tag <t>]
                              list this project's todos; open work by default
   hive todo <id>             print one todo in full, comments included
+  hive todo <id> comment --file <path>
+                             add a comment from a file; use - for stdin
   hive questions [--json]   list pending and defaulted questions
   hive answer <id> <answer> [--notes <text>]
                              record an answer to a pending question
@@ -2156,7 +2166,7 @@ const LEAD_HANDOFF_START_VERB = "lead-handoff-start";
 // - without it the backstop would open the DEFAULT store and find no project. Absolute interpreter,
 // absolute script, and this lead's own store, all resolved at arm time.
 function leadPaneExitedHookCommand(): string {
-  const argv = [process.execPath, cliPath(), LEAD_PANE_EXITED_VERB];
+  const argv = [stableInterpreter(), cliPath(), LEAD_PANE_EXITED_VERB];
 
   // The identity vars are cleared, not carried: this runs on behalf of nobody, and a tmux server
   // started from inside a worker's pane hands them to every run-shell it ever runs, where a stale
@@ -2669,7 +2679,7 @@ function cmdSetup(argv: string[]): void {
 
   const dir = parsed.values.has("--dir") ? resolve(parsed.values.get("--dir") ?? "") : dispatcherDir();
   const file = join(dir, "hive");
-  const node = process.execPath;
+  const node = stableInterpreter();
   const cli = cliPath();
 
   const attachValue = parsed.values.get("--attach");
@@ -2721,7 +2731,7 @@ function cmdSetup(argv: string[]): void {
     console.log("Worktrees in this repo are disposable, so a pin into one becomes a broken shim - failing");
     console.log("with MODULE_NOT_FOUND - the moment it is torn down, and the ordinary repair (`hive setup`");
     console.log("run through that same shim) just re-pins the same worktree instead of fixing it.");
-    console.log(`Repair from the durable checkout instead: "${process.execPath}" "${repairCli}" setup`);
+    console.log(`Repair from the durable checkout instead: "${stableInterpreter()}" "${repairCli}" setup`);
     console.log("Or pin this worktree anyway: hive setup --force");
     process.exit(1);
   }
@@ -2793,6 +2803,19 @@ function reportSetupRegistrations(pinned: string): void {
     for (const line of lines.slice(1)) console.log(`  ${line}`);
   }
 
+  for (const r of found) {
+    const lines = registrationUpgradeLines(r);
+    if (!lines) continue;
+    console.log(`\n! mcp registration (${r.scope} scope): ${lines[0]}`);
+    for (const line of lines.slice(1)) console.log(`  ${line}`);
+  }
+  for (const r of codexHiveRegistrations()) {
+    const lines = codexRegistrationUpgradeLines(r);
+    if (!lines) continue;
+    console.log(`\n! mcp registration (codex): ${lines[0]}`);
+    for (const line of lines.slice(1)) console.log(`  ${line}`);
+  }
+
   const offer = registrationOffer(pinned, found);
   if (offer) {
     console.log("");
@@ -2818,7 +2841,7 @@ function reportDispatcher(): void {
     gatingWarn(
       "dispatcher",
       "written by another version of hive; use this re-pin command to refresh it:",
-      `  ${repinCommand(process.execPath, cliPath())}`,
+      `  ${repinCommand(stableInterpreter(), cliPath())}`,
     );
   } else if (!existsSync(dispatcher.node)) {
 
@@ -2827,11 +2850,12 @@ function reportDispatcher(): void {
     gatingWarn(
       "dispatcher",
       `the interpreter it pins is gone: ${dispatcher.node}`,
-      "A version manager can remove one. Typing `hive` now fails with an exec error, and the",
-      "SessionStart hook loses the interpreter it re-execs into when a project's own `node`",
-      "cannot load the addon - a session there prints the addon banner instead.",
-      "Re-pin by naming a Node that exists (setup pins whatever Node runs it, and the `hive`",
-      "on PATH is this dispatcher):",
+      "The shim probes `node` on PATH, then common Homebrew and system paths for a Node that",
+      "loads the addon. It uses the first match; if none works, `hive` prints a repair and",
+      "exits 127. The SessionStart hook does not use that shim fallback, so a project whose",
+      "own `node` cannot load the addon still prints the addon banner instead.",
+      "Re-pin by naming a Node that loads the addon (setup pins whatever Node runs it, and",
+      "the `hive` on PATH is this dispatcher):",
       `  <a Node matching ${range}> "${cliPath()}" setup`,
     );
   } else if (!existsSync(dispatcher.cli)) {
@@ -2855,15 +2879,23 @@ function reportDispatcher(): void {
       "to repair it just re-pins the same worktree, since that shim is what runs the command.",
       `Re-pin from the durable checkout instead: "${dispatcher.node}" "${repairCli}" setup`,
     );
-  } else if (dispatcher.node !== process.execPath || dispatcher.cli !== cliPath()) {
+  } else if (!sameInterpreter(dispatcher.node, stableInterpreter()) || dispatcher.cli !== cliPath()) {
     gatingWarn(
       "dispatcher",
       "pinned to a different build than this CLI is running.",
-      `this run: ${process.execPath} ${cliPath()}`,
-      `Re-pin after a rebuild: ${repinCommand(process.execPath, cliPath())}`,
+      `this run: ${stableInterpreter()} ${cliPath()}`,
+      `Re-pin after a rebuild: ${repinCommand(stableInterpreter(), cliPath())}`,
     );
   }
   if (onPath !== dispatcher.file) gatingWarn("dispatcher", ...pathAdvice(dispatcherDir(), dispatcher.file));
+  const replacement = homebrewUpgradeReplacement(dispatcher.node ?? "");
+  if (replacement) {
+    warn(
+      "dispatcher",
+      `pins a versioned Homebrew Cellar path that the next Node upgrade removes: ${dispatcher.node}`,
+      `Repair with: ${repinCommand(replacement, cliPath())}`,
+    );
+  }
 }
 
 function reportSessionInterpreters(): void {
@@ -2928,14 +2960,16 @@ function reportMcpRegistrations(project: Project | null): void {
       "mcp registration",
       "none found for hive (checked ~/.claude.json and .mcp.json)",
 
-      ...(registrationOffer(process.execPath, registrations) ?? []),
+      ...(registrationOffer(stableInterpreter(), registrations) ?? []),
     );
   } else {
     for (const r of registrations) {
       const where = `mcp registration (${r.scope} scope)`;
       info(where, [r.command, ...r.args].join(" "));
-      const problem = registrationProblem(r, process.execPath);
+      const problem = registrationProblem(r, stableInterpreter());
       if (problem) gatingWarn(where, ...problem);
+      const upgradeLines = registrationUpgradeLines(r);
+      if (upgradeLines) warn(where, ...upgradeLines);
     }
   }
 
@@ -2949,8 +2983,10 @@ function reportMcpRegistrations(project: Project | null): void {
   }
   for (const r of codexRegistrations) {
     info("mcp registration (codex)", [r.command, ...r.args].join(" "));
-    const problem = codexRegistrationProblem(r, process.execPath);
+    const problem = codexRegistrationProblem(r, stableInterpreter());
     if (problem) gatingWarn("mcp registration (codex)", ...problem);
+    const upgradeLines = codexRegistrationUpgradeLines(r);
+    if (upgradeLines) warn("mcp registration (codex)", ...upgradeLines);
   }
 }
 
@@ -3370,6 +3406,14 @@ function reportEffectiveConfig(loaded: ResolvedHiveConfig): void {
         ? `${autoAttach} (set with \`hive setup --auto-attach\`; source: global)`
         : `${autoAttach} (default; set with \`hive setup --auto-attach\`; source: built-in)`,
   );
+  const retention = resolveCodexRolloutRetention();
+  const retentionPeriod = retention.days === null
+    ? "disabled, nothing is being deleted"
+    : retention.days === 0
+      ? "archives are kept forever"
+      : `${retention.days} days`;
+  info("Codex rollout retention", `${retentionPeriod} (source: ${retention.source})`);
+  for (const warning of retention.warnings) warn("Codex rollout retention", warning);
 }
 
 function cmdDoctor(argv: string[]): void {
@@ -4740,6 +4784,10 @@ function cmdTodos(argv: string[]): void {
 }
 
 function cmdTodo(argv: string[]): void {
+  if (argv[1] === "comment") {
+    cmdTodoComment(argv);
+    return;
+  }
   const parsed = parseArgs(argv, {});
   rejectUnknownFlags("todo", parsed, "none");
   const project = resolveProjectForRead("todo");
@@ -4783,6 +4831,57 @@ function cmdTodo(argv: string[]): void {
       console.log(`\n[${c.author} @ ${c.created_at}]`);
       console.log(c.body);
     }
+  }
+}
+
+function cmdTodoComment(argv: string[]): void {
+  const parsed = parseArgs(argv.slice(2), { valued: ["--file"] });
+  rejectUnknownFlags("todo", parsed, "--file <path>");
+  requireFlagValues("todo", parsed);
+  const id = Number(argv[0]);
+  const file = parsed.values.get("--file");
+  if (!Number.isInteger(id) || parsed.positional.length > 0 || file === undefined) {
+    console.error("Usage: hive todo <id> comment --file <path>");
+    process.exit(1);
+  }
+
+  let project: Project;
+  try {
+    assertQueenCrossProjectWrite("todo_comment", findProjectForDir(process.cwd())?.id ?? null, {});
+    project = resolveProjectForRead("todo comment");
+    getTodoDetail(project.id, id, false);
+  } catch (e) {
+    console.error(errorMessage(e));
+    process.exit(1);
+  }
+
+  let body: string;
+  if (file === "-") {
+    body = readFileSync(0, "utf8");
+  } else {
+    try {
+      if (!statSync(file).isFile()) throw new Error(`Comment source is not a regular file: ${file}`);
+      body = readFileSync(file, "utf8");
+    } catch (e) {
+      console.error(`Cannot read comment file "${file}": ${errorMessage(e)}`);
+      process.exit(1);
+    }
+  }
+  if (body.length === 0) {
+    console.error("Comment file is empty; refusing to add an empty comment.");
+    process.exit(1);
+  }
+
+  try {
+    const result = commitQueenStateWrite("todo_comment", project.id, { todo_id: id, body }, () => ({
+      project_id: project.id,
+      todo_id: id,
+      comment_id: addTodoComment(project.id, id, body),
+    }));
+    console.log(`Added comment ${result.comment_id} to todo ${id}.`);
+  } catch (e) {
+    console.error(errorMessage(e));
+    process.exit(1);
   }
 }
 
@@ -4943,7 +5042,7 @@ function cmdPad(argv: string[]): void {
     if (!file) {
       const matches = findPadExports(project.id, name);
       if (matches.length === 0) {
-        console.log(`No exported file for "${name}" in ${tmpdir()}. Export one with: hive pad "${name}" --edit`);
+        console.log(`No exported file for "${name}" in ${tmpdir()}. Export one with: hive pad "${name}" --export`);
         process.exit(1);
       }
       if (matches.length > 1) {

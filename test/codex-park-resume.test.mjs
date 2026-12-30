@@ -117,6 +117,7 @@ describe(
       assert.equal(argv.includes("--session-id"), false, "codex takes no --session-id flag (verified live, v0.149.0)");
       assert.equal(argv.includes("--settings"), false, "codex must not get claude's --settings hooks flag");
       assert.ok(argv.includes("--dangerously-bypass-hook-trust"), "must carry the same launch flags as spawn");
+      assert.equal(argv.includes("--add-dir"), false);
 
       const env = readFileSync(envFile, "utf8");
       const match = env.match(/^CODEX_HOME=(.*)$/m);
@@ -126,9 +127,12 @@ describe(
       await mcp.call("agent_close", { agent_id: receipt.agent_id });
     });
 
-    it("uses the hook-bound session on resume and ignores foreign events until the owned first prompt", async () => {
+    it("resume preserves an existing effort line with its inline comment byte for byte", async () => {
       const name = "codex-resume-owned-hook";
       const receipt = await spawnCodex(name, { model: "gpt-5-codex", extra_args: ["-c", "model_reasoning_effort=low"] });
+      const configPath = join(receipt.codex_home, "config.toml");
+      const changedConfig = readFileSync(configPath, "utf8").replace('model_reasoning_effort = "low"', 'model_reasoning_effort = "high" # keep this note');
+      writeFileSync(configPath, changedConfig);
       const ownedSession = `fake-${name}-session`;
       const initial = db.prepare("SELECT * FROM agents WHERE id = ?").get(receipt.agent_id);
       assert.equal(initial.session_id, ownedSession);
@@ -147,7 +151,8 @@ describe(
       assert.ok(argv.includes("resume"));
       assert.ok(argv.includes(ownedSession), "agent_resume must consume the hook-bound session id");
       assert.equal(argv[argv.indexOf("--model") + 1], "gpt-5-codex");
-      assert.equal(argv[argv.indexOf("-c") + 1], "model_reasoning_effort=low");
+      assert.equal(argv.includes("model_reasoning_effort=low"), false);
+      assert.equal(readFileSync(configPath, "utf8"), changedConfig);
       const env = readFileSync(envFile, "utf8");
       assert.equal(env.match(/^CODEX_HOME=(.*)$/m)?.[1], receipt.codex_home);
       const paneEnv = Object.fromEntries(env.split("\n").filter((line) => line.startsWith("HIVE_") && !line.endsWith("="))
@@ -210,7 +215,7 @@ describe(
       await mcp.call("agent_close", { agent_id: receipt.agent_id });
     });
 
-    it("carries the worker's pinned --model into the resume command, at the root position before `resume`", async () => {
+    it("resume moves a recorded -c effort into the config", async () => {
       clearArgvEnv();
       const receipt = await mcp.call("agent_spawn", {
         name: "codex-resume-model",
@@ -218,6 +223,8 @@ describe(
         model: "gpt-5-codex",
         extra_args: ["-c", "model_reasoning_effort=low", "--resume", "stale-session"],
       });
+      const configPath = join(receipt.codex_home, "config.toml");
+      writeFileSync(configPath, readFileSync(configPath, "utf8").replace(/^model_reasoning_effort = "low"\n/m, ""));
       assert.ok(await until(() => existsSync(argvFile) && existsSync(envFile), 5000), "codex snapshots never appeared");
       assert.ok(await until(() => db.prepare("SELECT session_id FROM agents WHERE id = ?").get(receipt.agent_id)?.session_id === "fake-codex-resume-model-session", 5000), "owned prompt hook did not bind its session");
       await liveAgentRow(mcp, "codex-resume-model");
@@ -236,7 +243,8 @@ describe(
         modelIndex < resumeIndex,
         `--model must sit at the root, before the resume subcommand: ${argv.join(" ")}`,
       );
-      assert.equal(argv[argv.indexOf("-c") + 1], "model_reasoning_effort=low");
+      assert.equal(argv.includes("model_reasoning_effort=low"), false);
+      assert.equal(readFileSync(configPath, "utf8").startsWith('model_reasoning_effort = "low"\n'), true);
       assert.equal(argv.includes("stale-session"), false, "resume must not retain the old session id");
     });
 

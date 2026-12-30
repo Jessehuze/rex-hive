@@ -135,6 +135,13 @@ function send(projectId, from, target, text, submit = true) {
   return sendQuietLeadMessage({ projectId, fromActor: from.actorId, target: agent(target.rowId), text, submit });
 }
 
+function addStandingWatch(projectId, owner) {
+  db.prepare(
+    `INSERT INTO wakes (project_id, owner, body, kind, watch_scope, deliver_actor, deliver_pane, max_wait_at)
+     VALUES (?, ?, 'watch', 'idle_any', 'project', ?, '%lead', datetime('now', '+4 hours'))`,
+  ).run(projectId, owner, owner);
+}
+
 async function mcpAs(proj, actorId) {
   const client = new McpClient({ cwd: proj.dir, dataDir, env: { HIVE_AGENT_ID: actorId, ...NO_SCHEDULER } });
   await client.start();
@@ -223,6 +230,37 @@ describe("a worker's send to an opted-in Claude lead goes over the lead's socket
     assert.equal(got.delivery_status, "socket-pending");
     assert.equal(got.delivery_method, "socket");
     assert.equal(sinkText(target), "");
+  });
+
+  it("stored owner messages carry context after shortening, without changing the stored text", needsTmux, async () => {
+    const proj = project(true);
+    const sock = listener();
+    const target = lead(proj.id, { socket: sock.path });
+    const from = worker(proj.id, { command: "codex" });
+    const transcript = join(tmp, `context-${process.pid}.jsonl`);
+    writeFileSync(transcript, JSON.stringify({ type: "event_msg", payload: { type: "token_count", info: {
+      last_token_usage: { input_tokens: 80000 }, model_context_window: 800000,
+    } } }) + "\n");
+    db.prepare("UPDATE agents SET transcript_path = ? WHERE id = ?").run(transcript, from.rowId);
+    addStandingWatch(proj.id, target.actorId);
+    const client = await mcpAs(proj, from.actorId);
+
+    for (const [index, length] of [300, 301].entries()) {
+      const text = "x".repeat(length);
+      const receipt = await client.call("agent_send", { name: target.name, text });
+      assert.ok(await until(() => sock.received.length === index + 1, 3000));
+      const frame = JSON.parse(sock.received.at(-1)).message.content;
+      assert.ok(frame.includes(`, context 10%\n\n${FOOTER}`));
+      if (length === 300) {
+        assert.ok(frame.includes(`[message #${receipt.message_id}, 300 chars] ${text}, context 10%`));
+      } else {
+        assert.ok(frame.includes(`[message #${receipt.message_id}, 301 chars`));
+        assert.ok(frame.includes("agent_message_get("));
+        assert.ok(frame.includes(", context 10%"));
+        assert.ok(!frame.includes(text), "the pointer remains shortened from original worker text");
+      }
+      assert.equal(message(receipt.message_id).text, text);
+    }
   });
 });
 

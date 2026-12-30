@@ -799,6 +799,7 @@ CREATE INDEX idx_lease_waiters_key ON lease_waiters(project_id, lock_key, id);
 CREATE INDEX idx_lease_waiters_deadline ON lease_waiters(max_wait_at);
 CREATE INDEX idx_lease_waiters_agent ON lease_waiters(agent_id);
 `,
+  `ALTER TABLE wakes ADD COLUMN minted_by TEXT;`,
 ];
 
 export function storeSchemaAhead(database: Database.Database): { store: number; build: number } | null {

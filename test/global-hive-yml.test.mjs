@@ -175,6 +175,17 @@ describe("global and project hive.yml resolution", () => {
     assert.equal(loaded.warnings.filter((warning) => warning.startsWith(`${join(dirs.projectDir, "hive.yml")}:`)).length, 2);
   });
 
+  it("the global Codex rollout retention key is quiet globally and global-only in projects", () => {
+    const global = fixture({ global: "codex_rollout_keep_days: 90\n" });
+    assert.equal(loadProjectYml(global.projectDir).warnings.some((warning) => warning.includes("codex_rollout_keep_days")), false);
+    const dirs = fixture({ global: "codex_rollout_keep_days: 90\n", project: "codex_rollout_keep_days: 7\n" });
+    const loaded = loadProjectYml(dirs.projectDir);
+    assert.equal(
+      loaded.warnings.some((warning) => warning.startsWith(`${join(dirs.projectDir, "hive.yml")}:`) && warning.includes("global-only")),
+      true,
+    );
+  });
+
   it("warnings name each invalid file and preserve the valid lower layer", () => {
     const dirs = fixture({ global: "layout: diagonal\ndashboard: true\n", project: "dashboard: yes\n" });
     const loaded = loadProjectYml(dirs.projectDir);

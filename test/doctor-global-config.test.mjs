@@ -55,6 +55,76 @@ describe("hive doctor global config sources", () => {
     assert.match(stdout, /info {2}config vars: {} \(source: built-in\)/);
   });
 
+  it("doctor names the retention period and where it came from", { skip: skipWithoutTmux }, async () => {
+    const { stdout } = await doctorWith({ global: "codex_rollout_keep_days: 90\n", env: { HIVE_CODEX_ROLLOUT_KEEP_DAYS: "7" } });
+    assert.match(stdout, /info {2}Codex rollout retention: 90 days \(source: global\)/);
+  });
+
+  it("doctor warns about an invalid key", { skip: skipWithoutTmux }, async () => {
+    const { stdout, globalPath } = await doctorWith({ global: 'codex_rollout_keep_days: "90 days"\n' });
+    const warning = stdout.split("\n").find((line) => line.includes("codex_rollout_keep_days has invalid value"));
+    assert.ok(warning, stdout);
+    assert.ok(warning.includes(globalPath), warning);
+    assert.match(warning, /90 days/);
+    assert.match(warning, /nothing is deleted until it is fixed/i);
+  });
+
+  it("doctor warns when only the variable is set", { skip: skipWithoutTmux }, async () => {
+    const { stdout, globalPath } = await doctorWith({ env: { HIVE_CODEX_ROLLOUT_KEEP_DAYS: "90" } });
+    const warning = stdout.split("\n").find((line) => line.includes("Codex workers' servers do not see"));
+    assert.ok(warning, stdout);
+    assert.ok(warning.includes(globalPath), warning);
+    assert.match(warning, /codex_rollout_keep_days/);
+    assert.match(stdout, /info {2}Codex rollout retention: 90 days \(source: env\)/);
+  });
+
+  it("doctor reports built-in source and warns when the retention variable is invalid", { skip: skipWithoutTmux }, async () => {
+    const { stdout, globalPath } = await doctorWith({ env: { HIVE_CODEX_ROLLOUT_KEEP_DAYS: "oops" } });
+    assert.match(stdout, /info {2}Codex rollout retention: 30 days \(source: built-in\)/);
+    const invalid = stdout.split("\n").find((line) => line.includes("HIVE_CODEX_ROLLOUT_KEEP_DAYS has invalid value"));
+    assert.ok(invalid, stdout);
+    assert.ok(invalid.includes(globalPath), invalid);
+    assert.match(invalid, /oops/);
+    assert.match(invalid, /ignoring it/);
+    assert.match(stdout, /Codex workers' servers do not see HIVE_CODEX_ROLLOUT_KEEP_DAYS/);
+  });
+
+  it("doctor names a YAML NaN retention value and keeps deletion disabled", { skip: skipWithoutTmux }, async () => {
+    const { stdout, globalPath } = await doctorWith({ global: "codex_rollout_keep_days: .nan\n" });
+    const warning = stdout.split("\n").find((line) => line.includes("codex_rollout_keep_days has invalid value"));
+    assert.ok(warning, stdout);
+    assert.ok(warning.includes(globalPath), warning);
+    assert.match(warning, /invalid value NaN/);
+    assert.match(warning, /nothing is deleted until it is fixed/i);
+  });
+
+  it("doctor warns for a cyclic YAML retention value without throwing", { skip: skipWithoutTmux }, async () => {
+    const { stdout, globalPath } = await doctorWith({
+      global: "list: &list [*list]\ncodex_rollout_keep_days: *list\n",
+    });
+    const warning = stdout.split("\n").find((line) => line.includes("codex_rollout_keep_days has invalid value"));
+    assert.ok(warning, stdout);
+    assert.ok(warning.includes(globalPath), warning);
+    assert.match(warning, /Circular/);
+    assert.match(warning, /nothing is deleted until it is fixed/i);
+    assert.match(stdout, /info {2}first assignment:/);
+  });
+
+  it("doctor says zero retention keeps archives forever for global and env values", { skip: skipWithoutTmux }, async () => {
+    const global = await doctorWith({
+      global: "codex_rollout_keep_days: 0\n",
+      env: { HIVE_CODEX_ROLLOUT_KEEP_DAYS: "90" },
+    });
+    assert.match(global.stdout, /info {2}Codex rollout retention: archives are kept forever \(source: global\)/);
+    const env = await doctorWith({ env: { HIVE_CODEX_ROLLOUT_KEEP_DAYS: "0" } });
+    assert.match(env.stdout, /info {2}Codex rollout retention: archives are kept forever \(source: env\)/);
+  });
+
+  it("doctor says invalid retention is disabled and nothing is being deleted", { skip: skipWithoutTmux }, async () => {
+    const { stdout } = await doctorWith({ global: 'codex_rollout_keep_days: "90 days"\n' });
+    assert.match(stdout, /info {2}Codex rollout retention: disabled, nothing is being deleted \(source: global\)/);
+  });
+
   it("doctor reports each vars and budget leaf source", { skip: skipWithoutTmux }, async () => {
     const { stdout } = await doctorWith({
       global: "vars:\n  check: npm test\n  inherited: yes\nlead_turn_budget: {warn: 100, stop: 200}\n",

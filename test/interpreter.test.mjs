@@ -16,6 +16,7 @@ import {
   warningCount,
   writeScratchAddon,
 } from "./helpers.mjs";
+import { withHomebrewNode } from "./homebrew-node-fixture.mjs";
 
 const { hasTmux, cleanup: cleanupTmux } = isolateTmux("the interpreter and doctor tests");
 after(() => cleanupTmux());
@@ -28,6 +29,8 @@ process.env.HIVE_DATA_DIR = dirs.dataDir;
 process.env.CODEX_HOME = join(dirs.tmp, "empty-codex-home");
 
 const REPO = new URL("..", import.meta.url).pathname;
+const { stableInterpreter } = await import("../dist/dispatcher.js");
+const PINNED_NODE = stableInterpreter();
 
 const doctorOpts = {
   cwd: dirs.projectDir,
@@ -335,6 +338,33 @@ describe("interpreter and ABI", () => {
     assert.match(stdout, /1 problem\(s\) found/);
   });
 
+  it("a stable pin to the failing node is not offered as the fix", {
+    skip: classicAddonFixture({ matches: false }) ? false : `no pre-N-API better-sqlite3 fixture for ${process.platform}-${process.arch} ABI ${process.versions.modules}`,
+  }, async () => {
+    const root = join(dirs.tmp, "wrong-abi-same-interpreter-pin");
+    const prefix = join(dirs.tmp, "same-interpreter-homebrew");
+    const cellar = join(prefix, "Cellar", "node", "26.15.1", "bin", "node");
+    const stable = join(prefix, "bin", "node");
+    const binDir = join(dirs.tmp, "same-interpreter-bin");
+    mkdirSync(root, { recursive: true });
+    mkdirSync(dirname(cellar), { recursive: true });
+    mkdirSync(dirname(stable), { recursive: true });
+    mkdirSync(binDir, { recursive: true });
+    symlinkSync(process.execPath, cellar);
+    symlinkSync(cellar, stable);
+    const { cli } = writeScratchAddon(root, { prebuild: classicAddonFixture({ matches: false }) });
+    writeFileSync(join(binDir, "hive"), `#!/bin/sh\n# hive dispatcher\nexec '${cellar}' '${cli}' "$@"\n`, { mode: 0o755 });
+
+    const { stdout } = await runNode(cli, ["doctor"], {
+      ...doctorOpts,
+      node: process.execPath,
+      env: { ...doctorOpts.env, HIVE_BIN_DIR: binDir },
+    });
+    assert.match(stdout, /FAIL {2}better-sqlite3: addon built for NODE_MODULE_VERSION/);
+    assert.doesNotMatch(stdout, new RegExp(`'${stable.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}' '${cli.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}' setup`));
+    assert.match(stdout, /Run hive under the Node it was built for/);
+  });
+
   it("names the interpreter on any other command too, without a stack trace", {
     skip: classicAddonFixture({ matches: false }) ? false : `no pre-N-API better-sqlite3 fixture for ${process.platform}-${process.arch} ABI ${process.versions.modules} - add one (see test/fixtures/native-addon-abi/README.md) or this coverage is silently gone`,
   }, async () => {
@@ -384,12 +414,12 @@ describe("hive setup writes a dispatcher", () => {
     const script = readFileSync(dispatcher, "utf8");
     assert.match(script, /^#!\/bin\/sh$/m);
     assert.ok(
-      script.includes(`exec '${process.execPath}' '${CLI}' "$@"`),
+      script.includes(`exec '${PINNED_NODE}' '${CLI}' "$@"`),
       `dispatcher should exec this interpreter, got:\n${script}`,
     );
-    assert.ok(script.includes(`# Regenerate after every update: '${process.execPath}' '${CLI}' setup`), script);
+    assert.ok(script.includes(`# Regenerate after every update: '${PINNED_NODE}' '${CLI}' setup`), script);
 
-    assert.ok(stdout.includes(`interpreter  ${process.execPath}`), stdout);
+    assert.ok(stdout.includes(`interpreter  ${PINNED_NODE}`), stdout);
     assert.match(stdout, new RegExp(`NODE_MODULE_VERSION ${process.versions.modules}`));
   });
 
@@ -442,7 +472,6 @@ describe("hive setup writes a dispatcher", () => {
   it("hedges instead of promising safety for an interpreter it does not recognize", async () => {
     const { durabilityLines } = await import("../dist/dispatcher.js");
     const unowned = [
-      "/opt/homebrew/bin/node",
       "/usr/local/bin/node",
 
       "/Users/runner/hostedtoolcache/node/22.23.1/arm64/bin/node",
@@ -451,12 +480,8 @@ describe("hive setup writes a dispatcher", () => {
     ];
     for (const path of unowned) {
       const text = durabilityLines(path).join("\n");
-      assert.equal(
-        text,
-        "This Node is not in any install directory hive recognizes as a version\n" +
-          "manager's, so it is probably yours to keep. Check before relying on that.",
-        `${path} should get the hedge, got:\n${text}`,
-      );
+      assert.equal(text, "This Node is not in any install directory hive recognizes as a version\n" +
+        "manager's, so it is probably yours to keep. Check before relying on that.", `${path} should get the hedge, got:\n${text}`);
 
       assert.doesNotMatch(text, /cannot be removed|is yours to keep\b|safe/);
     }
@@ -466,7 +491,7 @@ describe("hive setup writes a dispatcher", () => {
     const { durabilityLines } = await import("../dist/dispatcher.js");
     const { stdout } = await runCli(["setup", "--force"], setupOpts);
 
-    for (const line of durabilityLines(process.execPath)) {
+    for (const line of durabilityLines(PINNED_NODE)) {
       assert.ok(stdout.includes(line), `setup should print:\n${line}\ngot:\n${stdout}`);
     }
 
@@ -548,7 +573,7 @@ describe("hive setup writes a dispatcher", () => {
     );
     const { stdout } = await runCli(["doctor"], setupOpts);
     assert.match(stdout, /warn {2}dispatcher: written by another version of hive/);
-    assert.ok(stdout.includes(`'${process.execPath}' '${join(REPO, "dist/cli.js")}' setup`));
+    assert.ok(stdout.includes(`'${PINNED_NODE}' '${join(REPO, "dist/cli.js")}' setup`));
   });
 
   it("doctor points at setup when there is no dispatcher", async () => {
@@ -558,6 +583,216 @@ describe("hive setup writes a dispatcher", () => {
       env: { ...setupOpts.env, HIVE_BIN_DIR: join(dirs.tmp, "absent"), PATH: hivelessPath },
     });
     assert.match(stdout, /info {2}dispatcher: none at .*absent\/hive; `hive setup` writes one/);
+  });
+
+  it("doctor describes the shim fallback when its pinned Node is gone", async () => {
+    writeFileSync(dispatcher, `#!/bin/sh\n# hive dispatcher\nexec '/gone/node' '${CLI}' "$@"\n`, { mode: 0o755 });
+    const { stdout } = await runCli(["doctor"], setupOpts);
+    assert.match(stdout, /warn {2}dispatcher: the interpreter it pins is gone: \/gone\/node/);
+    assert.match(stdout, /shim probes `node` on PATH, then common Homebrew and system paths/);
+    assert.match(stdout, /if none works, `hive` prints a repair and/);
+    assert.match(stdout, /exits 127/);
+    assert.doesNotMatch(stdout, /Typing `hive` now fails with an exec error/);
+    assert.match(stdout, /Re-pin by naming a Node that loads the addon/);
+  });
+});
+
+describe("Homebrew interpreter pins", () => {
+  it("pins only a Homebrew link resolving to the running Cellar interpreter", async () => {
+    const { stableInterpreter } = await import("../dist/dispatcher.js");
+    const prefix = join(dirs.tmp, "homebrew");
+    const cellar = join(prefix, "Cellar", "node", "26.15.1", "bin", "node");
+    const stable = join(prefix, "bin", "node");
+    mkdirSync(dirname(cellar), { recursive: true });
+    mkdirSync(dirname(stable), { recursive: true });
+    symlinkSync(process.execPath, cellar);
+    symlinkSync(cellar, stable);
+
+    assert.equal(stableInterpreter(cellar), stable);
+  });
+
+  it("setup pins the unversioned Homebrew path, not the Cellar one", async () => {
+    const prefix = join(dirs.tmp, "setup-homebrew");
+    const cellar = join(prefix, "Cellar", "node", "26.15.1", "bin", "node");
+    const stable = join(prefix, "bin", "node");
+    const binDir = join(dirs.tmp, "setup-homebrew-bin");
+    const preload = join(dirs.tmp, "homebrew-exec-path.cjs");
+    mkdirSync(dirname(cellar), { recursive: true });
+    mkdirSync(dirname(stable), { recursive: true });
+    symlinkSync(process.execPath, cellar);
+    symlinkSync(cellar, stable);
+    writeFileSync(preload, `Object.defineProperty(process, "execPath", { value: ${JSON.stringify(cellar)} });\n`);
+
+    const result = await runNode(CLI, ["setup", "--force"], {
+      ...doctorOpts,
+      node: process.execPath,
+      env: {
+        ...doctorOpts.env,
+        HIVE_BIN_DIR: binDir,
+        PATH: `${binDir}:${dirname(process.execPath)}:/usr/bin:/bin`,
+        NODE_OPTIONS: `--require=${preload}`,
+      },
+    });
+    assert.equal(result.code, 0, result.stdout + result.stderr);
+    assert.match(readFileSync(join(binDir, "hive"), "utf8"), new RegExp(`exec '${stable.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}'`));
+    assert.ok(result.stdout.includes(`interpreter  ${stable}`), result.stdout);
+  });
+
+  it("a keg-only formula pins its opt path", async () => {
+    const { stableInterpreter } = await import("../dist/dispatcher.js");
+    const prefix = join(dirs.tmp, "keg-only-homebrew");
+    const cellar = join(prefix, "Cellar", "node@24", "24.12.0", "bin", "node");
+    const opt = join(prefix, "opt", "node@24", "bin", "node");
+    mkdirSync(dirname(cellar), { recursive: true });
+    mkdirSync(dirname(opt), { recursive: true });
+    symlinkSync(process.execPath, cellar);
+    symlinkSync(cellar, opt);
+
+    assert.equal(stableInterpreter(cellar), opt);
+    const conflictPrefix = join(dirs.tmp, "conflicting-homebrew");
+    const conflictCellar = join(conflictPrefix, "Cellar", "node@24", "24.12.0", "bin", "node");
+    const conflictBin = join(conflictPrefix, "bin", "node");
+    const conflictOpt = join(conflictPrefix, "opt", "node@24", "bin", "node");
+    const otherNode = join(dirs.tmp, "different-node-file");
+    mkdirSync(dirname(conflictCellar), { recursive: true });
+    mkdirSync(dirname(conflictBin), { recursive: true });
+    mkdirSync(dirname(conflictOpt), { recursive: true });
+    cpSync(process.execPath, otherNode);
+    symlinkSync(process.execPath, conflictCellar);
+    symlinkSync(otherNode, conflictBin);
+    symlinkSync(conflictCellar, conflictOpt);
+    assert.equal(stableInterpreter(conflictCellar), conflictOpt);
+
+  });
+
+  it("a Cellar node nothing links to stays pinned as is", async () => {
+    const { stableInterpreter } = await import("../dist/dispatcher.js");
+    const noLinks = join(dirs.tmp, "unlinked-homebrew", "Cellar", "node", "26.0.0", "bin", "node");
+    mkdirSync(dirname(noLinks), { recursive: true });
+    symlinkSync(process.execPath, noLinks);
+    assert.equal(stableInterpreter(noLinks), noLinks);
+  });
+
+  it("a node outside a Cellar is pinned unchanged", async () => {
+    const { stableInterpreter } = await import("../dist/dispatcher.js");
+    assert.equal(stableInterpreter("/some/other/node"), "/some/other/node");
+  });
+
+  it("comparing against a missing interpreter is false, not a throw", async () => {
+    const { sameInterpreter } = await import("../dist/dispatcher.js");
+    const first = join(dirs.tmp, "same-node-a");
+    const second = join(dirs.tmp, "same-node-b");
+    symlinkSync(process.execPath, first);
+    symlinkSync(process.execPath, second);
+
+    assert.equal(sameInterpreter(first, second), true);
+    assert.equal(sameInterpreter("/missing/node-a", "/missing/node-b"), false);
+    assert.equal(sameInterpreter("/missing/node", "/missing/node"), true);
+  });
+
+  it("doctor is silent when the pin and the running node are one real file", async () => {
+    const alias = join(dirs.tmp, "doctor-same-interpreter-alias");
+    const binDir = join(dirs.tmp, "doctor-same-interpreter-bin");
+    mkdirSync(binDir, { recursive: true });
+    symlinkSync(process.execPath, alias);
+    writeFileSync(join(binDir, "hive"), `#!/bin/sh\n# hive dispatcher\nexec '${alias}' '${CLI}' "$@"\n`, { mode: 0o755 });
+    writeUserConfig({ mcpServers: { hive: { type: "stdio", command: alias, args: [SERVER] } } });
+    const opts = {
+      ...doctorOpts,
+      env: { ...doctorOpts.env, HIVE_BIN_DIR: binDir, PATH: `${binDir}:${dirname(process.execPath)}:/usr/bin:/bin` },
+    };
+
+    const { stdout } = await runCli(["doctor"], opts);
+    assert.match(stdout, /info {2}dispatcher: .*doctor-same-interpreter-bin\/hive -> /);
+    assert.doesNotMatch(stdout, /warn {2}dispatcher: pinned to a different build/);
+    assert.match(stdout, /info {2}mcp registration \(user scope\)/);
+    assert.doesNotMatch(stdout, /warn {2}mcp registration/);
+  });
+
+  it("prints Homebrew durability for the stable link and flags a replaceable Cellar pin", async () => {
+    const { durabilityLines, homebrewUpgradeReplacement } = await import("../dist/dispatcher.js");
+    const prefix = join(dirs.tmp, "durability-homebrew");
+    const cellar = join(prefix, "Cellar", "node", "26.15.1", "bin", "node");
+    const stable = join(prefix, "bin", "node");
+    mkdirSync(dirname(cellar), { recursive: true });
+    mkdirSync(dirname(stable), { recursive: true });
+    cpSync(process.execPath, cellar);
+    chmodSync(cellar, 0o755);
+    symlinkSync(cellar, stable);
+
+    const stableText = durabilityLines(stable).join("\n");
+    assert.match(stableText, /Homebrew's stable link, which follows Node upgrades/);
+    assert.equal(homebrewUpgradeReplacement(cellar), stable);
+    const cellerText = durabilityLines(cellar).join("\n");
+    assert.match(cellerText, /next Node upgrade removes it/);
+    assert.ok(cellerText.includes(`'${stable}' '${join(REPO, "dist/cli.js")}' setup`), cellerText);
+  });
+
+  it("describes a keg-only opt link as stable Homebrew Node", async () => {
+    const { durabilityLines } = await import("../dist/dispatcher.js");
+    const prefix = join(dirs.tmp, "durability-keg-only");
+    const cellar = join(prefix, "Cellar", "node@24", "24.12.0", "bin", "node");
+    const opt = join(prefix, "opt", "node@24", "bin", "node");
+    mkdirSync(dirname(cellar), { recursive: true });
+    mkdirSync(dirname(opt), { recursive: true });
+    cpSync(process.execPath, cellar);
+    chmodSync(cellar, 0o755);
+    symlinkSync(cellar, opt);
+
+    const text = durabilityLines(opt).join("\n");
+    assert.match(text, /Homebrew's stable link, which follows Node upgrades/);
+    assert.doesNotMatch(text, /not in any install directory hive recognizes/);
+  });
+
+  it("doctor names a Cellar pin as one an upgrade removes, and --strict does not gate on it", async () => {
+    const prefix = join(dirs.tmp, "doctor-homebrew");
+    const cellar = join(prefix, "Cellar", "node", "26.15.1", "bin", "node");
+    const stable = join(prefix, "bin", "node");
+    mkdirSync(dirname(cellar), { recursive: true });
+    mkdirSync(dirname(stable), { recursive: true });
+    symlinkSync(process.execPath, cellar);
+    symlinkSync(cellar, stable);
+    writeUserConfig({ mcpServers: {} });
+
+    const binDir = join(dirs.tmp, "doctor-homebrew-bin");
+    mkdirSync(binDir, { recursive: true });
+    const opts = { ...doctorOpts, env: { ...doctorOpts.env, HIVE_BIN_DIR: binDir, PATH: `${binDir}:${dirname(process.execPath)}:/usr/bin:/bin` } };
+    const doctorDispatcher = join(binDir, "hive");
+    const baseline = await runCli(["doctor", "--strict"], opts);
+    writeFileSync(doctorDispatcher, `#!/bin/sh\n# hive dispatcher\nexec '${cellar}' '${CLI}' "$@"\n`, { mode: 0o755 });
+    const warned = await runCli(["doctor", "--strict"], opts);
+    assert.match(warned.stdout, /warn {2}dispatcher: pins a versioned Homebrew Cellar path that the next Node upgrade removes/);
+    assert.ok(warned.stdout.includes(`'${stable}' '${CLI}' setup`), warned.stdout);
+    assert.equal(warned.code, baseline.code, `a durability warning must not gate doctor --strict\n${baseline.stdout}\n${warned.stdout}`);
+
+    const setup = await runCli(["setup", "--force"], opts);
+    assert.ok(setup.stdout.includes(`was          ${cellar}`), setup.stdout);
+    assert.doesNotMatch(setup.stdout, /The previous dispatcher pin was a versioned Homebrew Cellar path/);
+    assert.doesNotMatch(setup.stdout, /Re-pin with:.*setup/);
+  });
+
+  it("setup prints the stable re-registration command for a bare registration", async () => {
+    writeUserConfig({ mcpServers: { hive: { command: "node", args: [SERVER] } } });
+
+    const binDir = join(dirs.tmp, "registration-homebrew-bin");
+    await withHomebrewNode(async ({ cellar: node, stable: durable }) => {
+      const opts = { ...doctorOpts, node, env: { ...doctorOpts.env, HIVE_BIN_DIR: binDir, PATH: `${binDir}:${dirname(node)}:/usr/bin:/bin` } };
+      const setup = await runCli(["setup", "--force"], opts);
+      assert.ok(setup.stdout.includes("claude mcp remove --scope user hive"), setup.stdout);
+      assert.ok(setup.stdout.includes(`claude mcp add --scope user hive -- "${durable}" "${SERVER}"`), setup.stdout);
+    });
+  });
+
+  it("doctor prints the stable re-registration command for a bare registration", async () => {
+    writeUserConfig({ mcpServers: { hive: { command: "node", args: [SERVER] } } });
+    const binDir = join(dirs.tmp, "doctor-registration-homebrew-bin");
+    await withHomebrewNode(async ({ cellar: node, stable: durable }) => {
+      const opts = { ...doctorOpts, node, env: { ...doctorOpts.env, HIVE_BIN_DIR: binDir, PATH: `${binDir}:${dirname(node)}:/usr/bin:/bin` } };
+      const doctor = await runCli(["doctor"], opts);
+      assert.match(doctor.stdout, /warn {2}mcp registration \(user scope\): runs "node"/);
+      assert.ok(doctor.stdout.includes("claude mcp remove --scope user hive"), doctor.stdout);
+      assert.ok(doctor.stdout.includes(`claude mcp add --scope user hive -- "${durable}" "${SERVER}"`), doctor.stdout);
+    });
   });
 });
 
@@ -572,7 +807,7 @@ describe("doctor reads the MCP registration", () => {
       for (const command of [["doctor"], ["setup", "--force"]]) {
         const r = await runCli(command, { ...doctorOpts, env: { ...doctorOpts.env, HIVE_BIN_DIR: join(dirs.tmp, "drift-bin") } });
         assert.match(r.stdout, /mcp registration \(user scope\): (has no server path|points at a missing server|points at a different server)/);
-        assert.ok(r.stdout.includes(`claude mcp add --scope user hive -- "${process.execPath}" "${SERVER}"`));
+        assert.ok(r.stdout.includes(`claude mcp add --scope user hive -- "${PINNED_NODE}" "${SERVER}"`));
         assert.equal(readFileSync(config, "utf8"), before);
       }
     }
@@ -644,7 +879,7 @@ describe("doctor reads the MCP registration", () => {
     const { stdout } = await runCli(["doctor"], doctorOpts);
 
     assert.ok(
-      stdout.includes(`hive -- "${process.execPath}" "${SERVER}"`),
+      stdout.includes(`hive -- "${PINNED_NODE}" "${SERVER}"`),
       `re-register line should be pasteable:\n${stdout}`,
     );
   });
@@ -701,7 +936,7 @@ describe("hive setup names the registration it cannot fix", () => {
 
     assert.match(stdout, /mcp registration \(user scope\): runs "node", which a Node version manager/);
     assert.ok(
-      stdout.includes(`hive -- "${process.execPath}" "${SERVER}"`),
+      stdout.includes(`hive -- "${PINNED_NODE}" "${SERVER}"`),
       `setup should offer the interpreter it just pinned:\n${stdout}`,
     );
   });
@@ -724,6 +959,7 @@ describe("hive setup names the registration it cannot fix", () => {
     const { stdout } = await runCli(["setup", "--force"], setupOpts);
     assert.match(stdout, /mcp registration \(user scope\): pins a different interpreter/);
     assert.match(stdout, /claude mcp add --scope user hive --/);
+    assert.match(stdout, /claude mcp remove --scope user hive/);
   });
 
   it("stays silent when it finds no registration at all", async () => {
@@ -732,6 +968,46 @@ describe("hive setup names the registration it cannot fix", () => {
     const { stdout } = await runCli(["setup", "--force"], setupOpts);
     assert.doesNotMatch(stdout, /mcp registration/);
     assert.doesNotMatch(stdout, /claude mcp add/);
+  });
+});
+
+describe("Claude re-registration advice replaces an existing server", () => {
+  const assertRemoveBeforeAdd = (lines, scope, name) => {
+    assert.ok(lines);
+    const remove = lines.findIndex((line) => line.includes(`claude mcp remove --scope ${scope} ${name}`));
+    const add = lines.findIndex((line) => line.includes(`claude mcp add --scope ${scope} ${name} --`));
+    assert.ok(remove >= 0 && add === remove + 1, lines.join("\n"));
+  };
+
+  it("prints remove before add when the registration uses bare node", async () => {
+    const { registrationProblem } = await import("../dist/mcpConfig.js");
+    const lines = registrationProblem({ name: "hive", scope: "user", source: "config", command: "node", args: [SERVER] }, process.execPath);
+    assertRemoveBeforeAdd(lines, "user", "hive");
+  });
+
+  it("prints remove before add when the registration pins another interpreter", async () => {
+    const { registrationProblem } = await import("../dist/mcpConfig.js");
+    const lines = registrationProblem({ name: "hive-dev", scope: "project", source: "project config", command: OTHER_NODE, args: [SERVER] }, process.execPath);
+    assertRemoveBeforeAdd(lines, "project", "hive-dev");
+  });
+
+  it("prints remove before add when the registered server path is wrong", async () => {
+    const { registrationProblem } = await import("../dist/mcpConfig.js");
+    const lines = registrationProblem({ name: "hive", scope: "user", source: "config", command: process.execPath, args: [join(dirs.tmp, "registration-missing-server.js")] }, process.execPath);
+    assertRemoveBeforeAdd(lines, "user", "hive");
+  });
+
+  it("prints remove before add for a Cellar registration upgrade", async () => {
+    const { registrationUpgradeLines } = await import("../dist/mcpConfig.js");
+    const prefix = join(dirs.tmp, "registration-upgrade");
+    const cellar = join(prefix, "Cellar", "node", "26.15.1", "bin", "node");
+    const stable = join(prefix, "bin", "node");
+    mkdirSync(dirname(cellar), { recursive: true });
+    mkdirSync(dirname(stable), { recursive: true });
+    symlinkSync(process.execPath, cellar);
+    symlinkSync(cellar, stable);
+    const upgrade = registrationUpgradeLines({ name: "hive", scope: "user", source: "config", command: cellar, args: [SERVER] });
+    assertRemoveBeforeAdd(upgrade, "user", "hive");
   });
 });
 
@@ -747,7 +1023,7 @@ describe("hive setup offers the registration a fresh install has not made", () =
   };
   const write = (config) => writeFileSync(configFile, JSON.stringify(config, null, 1));
   const OFFER = /hive's MCP tools are not registered in .*\.claude\.json/;
-  const ADD_LINE = `claude mcp add --scope user hive -- "${process.execPath}" "${SERVER}"`;
+  const ADD_LINE = `claude mcp add --scope user hive -- "${PINNED_NODE}" "${SERVER}"`;
 
   before(() => mkdirSync(ownConfig, { recursive: true }));
 
@@ -761,6 +1037,7 @@ describe("hive setup offers the registration a fresh install has not made", () =
     const empty = await runCli(["setup", "--force"], opts);
     assert.match(empty.stdout, OFFER);
     assert.ok(stdout.includes(ADD_LINE), `offer should be pasteable:\n${stdout}`);
+    assert.doesNotMatch(stdout, /claude mcp remove/);
 
     assert.doesNotMatch(stdout, /^! hive setup pins the `hive` command/m);
   });

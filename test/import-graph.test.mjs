@@ -3,12 +3,12 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { describe, it } from "node:test";
-import { API } from "typescript/unstable/sync";
-import * as ts from "typescript/unstable/ast";
+import { API } from "typescript/sync";
+import * as ts from "typescript/ast";
 import { REPO } from "./helpers.mjs";
 
 const MINIMUM_REAL_EDGES = 250;
-const PARSER_SOURCE = "typescript/unstable/sync Program.getSourceFile";
+const PARSER_SOURCE = "typescript/sync Program.getSourceFile";
 const UNSUPPORTED_SOURCE_EXTENSIONS = new Set([".mts", ".cts", ".js", ".mjs", ".cjs", ".tsx", ".jsx"]);
 
 function sourceFiles(dir, root) {
@@ -28,7 +28,7 @@ function parseProject(root = REPO) {
   const src = resolve(root, "src");
   const config = resolve(root, "tsconfig.json");
   const api = new API();
-  const snapshot = api.updateSnapshot({ openProjects: [{ uri: new URL(`file://${config}`).href }] });
+  const snapshot = api.createSnapshot({ openProjects: [{ uri: new URL(`file://${config}`).href }] });
   const project = snapshot.getProjects().find((candidate) => resolve(candidate.configFileName) === config);
   assert.ok(project, `TypeScript parser did not open ${config}`);
   const files = new Map();
@@ -266,6 +266,24 @@ function protocolOwnershipViolations(files) {
   ];
   for (const [file, source] of files) {
     if (!file.startsWith("src/")) continue;
+    if (file !== "src/tmux.ts") {
+      const walk = [source];
+      while (walk.length) {
+        const node = walk.pop();
+        if (ts.isCallExpression(node)) {
+          const expression = node.expression;
+          const callee = ts.isIdentifier(expression) ? expression.text
+            : ts.isPropertyAccessExpression(expression) ? expression.name.text : "";
+          const binary = node.arguments[0];
+          if (["execFileSync", "execFile", "spawnSync", "spawn"].includes(callee) &&
+              binary && (ts.isStringLiteral(binary) || ts.isNoSubstitutionTemplateLiteral(binary)) &&
+              binary.text === "tmux") {
+            violations.push(`${file}: tmux execution; owner is src/tmux.ts`);
+          }
+        }
+        node.forEachChild((child) => { walk.push(child); });
+      }
+    }
     const fragments = sourceStringFragments(source);
     const strings = fragments.join("\n");
     for (const { pattern, owner, label } of owners) {
@@ -477,6 +495,27 @@ describe("source import graph", () => {
       for (const expected of ["pane lease key", "lease insert SQL", "lease update SQL", "lease delete SQL", "envelope opener", "envelope sender suffix", "envelope closer", "socket sender path", "wake socket footer", "message socket footer", "socket grace declaration", "socket method vocabulary", "first-stop socket grace query", "message/log retention literal", "message vocabulary declaration"]) {
         assert.ok(violations.some((violation) => violation.includes(expected)), `${expected}:\n${violations.join("\n")}`);
       }
+    });
+  });
+
+  it("tmux execution ownership gate catches each process API and ignores hint text", () => {
+    const fixtures = {
+      // Escaping keeps suite-isolation's direct-tmux scan off this planted source.
+      "src/cli.ts": `execFileSync(\"tmux\", ["-V"]);
+        execFile(\"tmux\", ["-V"]);
+        spawnSync(\"tmux\", ["-V"]);
+        spawn(\"tmux\", ["-V"]);
+        spawn(\`tmux\`, ["-V"]);
+        const hint = "Run tmux from your terminal";`,
+    };
+    withParsedFiles(fixtures, (files) => {
+      assert.deepEqual(protocolOwnershipViolations(files), [
+        "src/cli.ts: tmux execution; owner is src/tmux.ts",
+        "src/cli.ts: tmux execution; owner is src/tmux.ts",
+        "src/cli.ts: tmux execution; owner is src/tmux.ts",
+        "src/cli.ts: tmux execution; owner is src/tmux.ts",
+        "src/cli.ts: tmux execution; owner is src/tmux.ts",
+      ]);
     });
   });
 

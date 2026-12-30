@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readdirSync, realpathSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -482,6 +482,19 @@ export function paneProcessExited(target: string): boolean | null {
     return match ? match[1] === "1" : true;
   } catch (e) {
     return tmuxSaysNothingThere(e) ? true : null;
+  }
+}
+
+export function paneServerState(target: string): { serverPid: string; dead: boolean } | null {
+  if (!isPaneTarget(target) || untrustedTmuxServer()) return null;
+  try {
+    const rows = tmux("list-panes", "-t", target, "-F", "#{pid} #{pane_id} #{pane_dead}")
+      .split("\n").map((line) => line.split(" "));
+    const match = rows.find(([, id]) => id === target);
+    return match && /^\d+$/.test(match[0]) && /^[01]$/.test(match[2])
+      ? { serverPid: match[0], dead: match[2] === "1" } : null;
+  } catch {
+    return null;
   }
 }
 
@@ -1312,7 +1325,8 @@ export function claudeTrailerView(target: string): TrailerView | null {
   }
 }
 
-const CHOICE_DIALOG = /Esc to cancel|ctrl\+g to edit in/;
+const CHOICE_DIALOG = /(?<= · )Esc to cancel|^\s*Esc to cancel(?: · Tab to amend)?\s*$|^\s*ctrl\+g to edit in/im;
+const CHOICE_MARKER = /Esc to cancel|ctrl\+g to edit in/i;
 
 const isAwaitingChoiceScreen = (tail: string, wide: string): boolean =>
   CHOICE_DIALOG.test(tail) && !inputBoxOnScreen(wide);
@@ -1579,7 +1593,7 @@ export function withGlobalFlag(re: RegExp): RegExp {
 }
 
 export function maskChoiceMarker(text: string): string {
-  return text.replace(withGlobalFlag(CHOICE_DIALOG), "[dialog marker masked]");
+  return text.replace(withGlobalFlag(CHOICE_MARKER), "[dialog marker masked]");
 }
 
 export function shellQuote(s: string): string {
@@ -1822,4 +1836,12 @@ export function paneEnvPath(): string | null {
   // npm exec's first node-gyp-bin entry closes its injected PATH prefix; preserve everything after it.
   const boundary = entries.findIndex((entry) => entry.endsWith("/@npmcli/run-script/lib/node-gyp-bin"));
   return boundary === -1 ? null : entries.slice(boundary + 1).join(":");
+}
+
+export function attachTmux(args: string[]): ReturnType<typeof spawnSync> {
+  return spawnSync("tmux", args, { stdio: "inherit" });
+}
+
+export function tmuxVersion(): string {
+  return execFileSync("tmux", ["-V"], { encoding: "utf8" });
 }

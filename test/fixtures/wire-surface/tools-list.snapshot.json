@@ -788,7 +788,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Spawn a worker agent (default: claude, or the project's hive.yml agents: default). A claude worker is briefed automatically: the full brief is appended to its system prompt, so send it its assignment directly. A command or harness that resolves to a known harness (claude, codex) not listed in the project's hive.yml agents: is refused; absent agents: means claude only. A command hive cannot classify the screen of (claude and codex both do; a harness with no entry does not) can be spawned but NOT typed into: the receipt carries brief_path and says so, and agent_send's text path and wakes both refuse that pane. A same-project worker or lead on that harness's active usage limit makes this spawn retryable until its reset or bounded deadline; hive does not queue spawns. Set read_only: true to block local file writes and mutating shell while keeping Hive MCP available; agent_resume preserves this mode and agent_status reports it. Only bare claude/codex executables are supported in this mode, with only effort-setting extra_args. The worker is locked to this project. Humans can watch with: tmux attach -t hive-main.",
+    "description": "Spawn a worker agent (default: claude, or the project's hive.yml agents: default). A claude worker is briefed automatically: the full brief is appended to its system prompt, so send it its assignment directly. A command or harness that resolves to a known harness (claude, codex) not listed in the project's hive.yml agents: is refused; absent agents: means claude only. A command hive cannot classify the screen of (claude and codex both do; a harness with no entry does not) can be spawned but NOT typed into: the receipt carries brief_path and says so, and agent_send's text path and wakes both refuse that pane. A same-project worker or lead on that harness's active usage limit makes this spawn retryable until its reset or bounded deadline; hive does not queue spawns. Set read_only: true to block local file writes and mutating shell while keeping Hive MCP available; agent_resume preserves this mode and agent_status reports it. Add writable_paths to allow Bash output in named absolute directories; paths must already exist and stay outside the worker's cwd and Git common directory. Claude file tools remain denied. The worker is locked to this project. Humans can watch with: tmux attach -t hive-main.",
     "execution": {
       "taskSupport": "forbidden"
     },
@@ -802,6 +802,17 @@
         },
         "cwd": {
           "description": "Working directory, e.g. a git worktree path. Defaults to the project root.",
+          "type": "string"
+        },
+        "effort": {
+          "description": "Reasoning effort override. Codex accepts low, medium, high and xhigh; Claude also accepts max.",
+          "enum": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ],
           "type": "string"
         },
         "extra_args": {
@@ -857,6 +868,14 @@
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991,
           "type": "integer"
+        },
+        "writable_paths": {
+          "description": "Optional existing absolute directories where a read-only worker may write with Bash. Requires read_only: true and must not overlap its cwd or Git common directory.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
         }
       },
       "type": "object"
@@ -930,6 +949,12 @@
         },
         "worktree_install": {
           "type": "string"
+        },
+        "writable_paths": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "required": [
@@ -977,6 +1002,101 @@
           "type": "integer"
         }
       },
+      "type": "object"
+    }
+  },
+  "agent_update": {
+    "annotations": {
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false,
+      "readOnlyHint": false
+    },
+    "description": "Set or clear a running worker's todo link without changing any todo status or typing into its pane. Pass a non-archived todo in this project to link or relink, or null to unlink.",
+    "execution": {
+      "taskSupport": "forbidden"
+    },
+    "inputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "properties": {
+        "agent_id": {
+          "description": "Numeric agent id. Use name instead unless you have the id to hand.",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer"
+        },
+        "name": {
+          "description": "The worker's name, e.g. \"impl\" or \"DEVX-123\". Prefer passing this rather than agent_id, but pass only one: if both arrive, agent_id wins and this is ignored. A partial name works when it matches exactly one running worker, so \"123\" finds DEVX-123.",
+          "type": "string"
+        },
+        "project_id": {
+          "description": "Different project override. Use ONLY when the user explicitly asks for another project by name; otherwise stay in the current scope, even when results are empty.",
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer"
+        },
+        "todo_id": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The same-project, non-archived todo to link, or null to clear the link."
+        }
+      },
+      "required": [
+        "todo_id"
+      ],
+      "type": "object"
+    },
+    "outputSchema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false,
+      "properties": {
+        "agent_id": {
+          "exclusiveMinimum": 0,
+          "maximum": 9007199254740991,
+          "type": "integer"
+        },
+        "hive_notice": {
+          "type": "string"
+        },
+        "previous_todo_id": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "todo_id": {
+          "anyOf": [
+            {
+              "exclusiveMinimum": 0,
+              "maximum": 9007199254740991,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "agent_id",
+        "todo_id",
+        "previous_todo_id"
+      ],
       "type": "object"
     }
   },
@@ -1338,7 +1458,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Append content to the end of a pad. Optional expected_revision guards against concurrent writes.",
+    "description": "Append content to the end of a pad by pad_id or name. Optional expected_revision guards against concurrent writes.",
     "execution": {
       "taskSupport": "forbidden"
     },
@@ -1354,6 +1474,9 @@
           "maximum": 9007199254740991,
           "type": "integer"
         },
+        "name": {
+          "type": "string"
+        },
         "pad_id": {
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991,
@@ -1367,7 +1490,6 @@
         }
       },
       "required": [
-        "pad_id",
         "content"
       ],
       "type": "object"
@@ -1529,7 +1651,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Replace one literal occurrence of old_text with new_text in a pad. old_text must match exactly once; include surrounding context to disambiguate.",
+    "description": "Replace one literal occurrence of old_text with new_text in a pad addressed by pad_id or name. old_text must match exactly once; include surrounding context to disambiguate.",
     "execution": {
       "taskSupport": "forbidden"
     },
@@ -1541,6 +1663,9 @@
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991,
           "type": "integer"
+        },
+        "name": {
+          "type": "string"
         },
         "new_text": {
           "type": "string"
@@ -1561,7 +1686,6 @@
         }
       },
       "required": [
-        "pad_id",
         "old_text",
         "new_text"
       ],
@@ -1646,7 +1770,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Read a pad's content, revision, and metadata by pad_id or name. Optional offset and limit use UTF-16 code units and are nonnegative safe integers. There is no default cap; a cut inside a surrogate pair moves back one code unit, or forward if moving back would return nothing, and the result reports the effective offset.",
+    "description": "Read a pad's content, revision, and metadata by pad_id or name. Optional offset and limit use UTF-16 code units and are nonnegative safe integers. There is no default cap; a cut inside a surrogate pair moves back one code unit, or forward if moving back would return nothing, and the result reports the effective offset. Opt in to headings=true for a section index without content, or section for an exact trimmed heading match (duplicates error). Detects markdown headings, unindented ALL-CAPS headings and >>> block titles outside fenced code. These modes cannot combine with offset/limit or each other.",
     "execution": {
       "taskSupport": "forbidden"
     },
@@ -1654,6 +1778,10 @@
       "$schema": "http://json-schema.org/draft-07/schema#",
       "additionalProperties": false,
       "properties": {
+        "headings": {
+          "description": "Return metadata and a heading index with UTF-16 offset/end_offset, without content. Default false.",
+          "type": "boolean"
+        },
         "limit": {
           "description": "Requested UTF-16 code units to read; no default cap. An end cut inside a surrogate pair moves back one code unit, or forward if moving back would return nothing.",
           "maximum": 9007199254740991,
@@ -1679,6 +1807,10 @@
           "exclusiveMinimum": 0,
           "maximum": 9007199254740991,
           "type": "integer"
+        },
+        "section": {
+          "description": "Read one exact trimmed heading, including its descendants. Zero or duplicate matches error; use headings=true and offset/limit to disambiguate.",
+          "type": "string"
         }
       },
       "type": "object"
@@ -3119,7 +3251,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "List pending wake-ups in this project, plus recently_delivered: the last 10 one-shot wakes that have already fired, with their delivery state (typed_at, held_at/held_reason, confirmation, delivery_method, delivered_by, socket_attempt_at). A one-shot wake leaves the pending list the moment it fires; recently_delivered is where to check whether it was actually typed and, if its target has a confirmation channel, acknowledged.",
+    "description": "List pending wake-ups in this project, plus recently_delivered: the last 10 one-shot wakes that have already fired, with their delivery state (typed_at, held_at/held_reason, confirmation, delivery_method, delivered_by, minted_by for notices hive files, socket_attempt_at). A one-shot wake leaves the pending list the moment it fires; recently_delivered is where to check whether it was actually typed and, if its target has a confirmation channel, acknowledged.",
     "execution": {
       "taskSupport": "forbidden"
     },
@@ -3325,7 +3457,7 @@
       "openWorldHint": false,
       "readOnlyHint": false
     },
-    "description": "Wake up when watched agents go idle (exact state from Claude Code hooks) or max_wait_seconds passes - except delivery HOLDS past that bound instead, for as long as the target pane is on a dialog or has unsubmitted human text in it, rather than pasting the wake body into either (.claude/rules/tmux-and-panes.md). Two shapes for workers, plus one for the queen, and you pass EXACTLY ONE of them. agents=[...] is a ONE-SHOT over a named list: mode=any fires on the first fresh idle transition, mode=all fires when every watched agent is idle (returns already_satisfied without scheduling anything if they all are now), and either way it stops watching once it fires. Arming a one-shot of the same mode for the same deliver target and an identical watched set cancels your own older pending one and names it in the receipt's superseded. scope=\"project\" is a STANDING WATCH over the crew you spawn in this project, including workers spawned later: it never stops watching, and on each finish it delivers a roster naming who finished and who is still going, until max_wait_seconds runs out or you wake_cancel it. You may hold ONE standing watch per project: a second call is refused and names the one already running, since two would report every finish twice. Use the standing watch when you are running more than one worker - a one-shot leaves every other worker unwatched from the moment it fires. Use either instead of polling. agents=[...] refuses a lead: it watches worker state, which a lead does not write. lead_project_id is the QUEEN's alone: a one-shot that fires when another registered project's running lead ENDS A TURN (never 'finished its work'), stored in and delivered to the queen's own project, and ended with a named reason if that lead's pane dies, is reissued, or restarts.",
+    "description": "Wake up when watched agents go idle (exact state from Claude Code hooks) or max_wait_seconds passes - except delivery HOLDS past that bound instead, for as long as the target pane is on a dialog or has unsubmitted human text in it, rather than pasting the wake body into either (.claude/rules/tmux-and-panes.md). Two shapes for workers, plus one for the queen, and you pass EXACTLY ONE of them. agents=[...] is a ONE-SHOT over a named list: mode=any fires on the first fresh idle transition, mode=all fires when every watched agent is idle (returns already_satisfied without scheduling anything if they all are now), and either way it stops watching once it fires. Arming a one-shot of the same mode for the same deliver target and an identical watched set cancels your own older pending one and names it in the receipt's superseded. scope=\"project\" is a STANDING WATCH over the crew you spawn in this project, including workers spawned later: it never stops watching, and on each finish it delivers a roster naming who finished and who is still going, until max_wait_seconds runs out or you wake_cancel it. Workers you close yourself are not reported, including their held finish notices. You may hold ONE standing watch per project: a second call is refused and names the one already running, since two would report every finish twice. Use the standing watch when you are running more than one worker - a one-shot leaves every other worker unwatched from the moment it fires. Use either instead of polling. agents=[...] refuses a lead: it watches worker state, which a lead does not write. lead_project_id is the QUEEN's alone: a one-shot that fires when another registered project's running lead ENDS A TURN (never 'finished its work'), stored in and delivered to the queen's own project, and ended with a named reason if that lead's pane dies, is reissued, or restarts.",
     "execution": {
       "taskSupport": "forbidden"
     },

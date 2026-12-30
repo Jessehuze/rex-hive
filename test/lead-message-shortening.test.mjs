@@ -89,9 +89,15 @@ async function screen(name) {
 describe("todo 475: a long worker message to a lead lands as a pointer, and the text stays retrievable", () => {
   it("types the pointer, not the message, and the pointer carries sender, size and the lookup", NEEDS_TMUX, async () => {
     const name = "t475-lead-long";
-    await spawnLead(name);
+    const leadId = await spawnLead(name);
+    const owner = db.prepare("SELECT actor_id FROM agents WHERE id = ?").get(leadId).actor_id;
+    db.prepare(
+      `INSERT INTO wakes (project_id, owner, body, kind, watch_scope, deliver_actor, deliver_pane, max_wait_at)
+       VALUES ((SELECT id FROM projects WHERE path = ?), ?, 'watch', 'idle_any', 'project', ?, '%lead', datetime('now', '+4 hours'))`,
+    ).run(dirs.projectDir, owner, owner);
     const sender = "t475-reporter";
     const senderId = await spawnAgent(sender);
+    db.prepare("UPDATE agents SET parent_actor_id = ? WHERE id = ?").run(owner, senderId);
     const senderActor = db.prepare("SELECT actor_id FROM agents WHERE id = ?").get(senderId).actor_id;
     const text = bodyOf(900);
 
@@ -105,6 +111,7 @@ describe("todo 475: a long worker message to a lead lands as a pointer, and the 
     assert.ok(shown.includes(`[hive:worker${sender}]`), "the pointer's tag opens with who sent it, by that worker's own name");
     assert.ok(shown.includes(`[message#${receipt.message_id}`), "the pointer names its own id");
     assert.ok(shown.includes("900chars"), "the pointer says how much it is not showing");
+    assert.ok(shown.includes(",contextunavailable"), "the context suffix follows the intact pointer when the watch owner cannot read a context source");
     assert.ok(
       !shown.includes(DEEP),
       "the body past the head must NOT be on the lead's screen - that is the whole defect",

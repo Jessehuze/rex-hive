@@ -225,7 +225,7 @@ function createStandingWatch(
     deliver_to: delivery.actor,
     note:
       "Standing watch: it reports EACH crew member as it finishes or goes away, including workers spawned " +
-      "after this call, and keeps watching until it expires or you wake_cancel it. Agents already idle now " +
+      "after this call, and keeps watching until it expires or you wake_cancel it. Workers you close yourself are not reported, including their held finish notices. Agents already idle now " +
       "DO count and are reported on the first tick - unlike mode=any, deliberately, because a worker that " +
       "finished before the watch was set is exactly the finish a one-shot loses. Go quiet.",
   };
@@ -471,7 +471,7 @@ export function registerWakes(server: McpServer): void {
     "wake_when_idle",
     {
       description:
-        "Wake up when watched agents go idle (exact state from Claude Code hooks) or max_wait_seconds passes - except delivery HOLDS past that bound instead, for as long as the target pane is on a dialog or has unsubmitted human text in it, rather than pasting the wake body into either (.claude/rules/tmux-and-panes.md). Two shapes for workers, plus one for the queen, and you pass EXACTLY ONE of them. agents=[...] is a ONE-SHOT over a named list: mode=any fires on the first fresh idle transition, mode=all fires when every watched agent is idle (returns already_satisfied without scheduling anything if they all are now), and either way it stops watching once it fires. Arming a one-shot of the same mode for the same deliver target and an identical watched set cancels your own older pending one and names it in the receipt's superseded. scope=\"project\" is a STANDING WATCH over the crew you spawn in this project, including workers spawned later: it never stops watching, and on each finish it delivers a roster naming who finished and who is still going, until max_wait_seconds runs out or you wake_cancel it. You may hold ONE standing watch per project: a second call is refused and names the one already running, since two would report every finish twice. Use the standing watch when you are running more than one worker - a one-shot leaves every other worker unwatched from the moment it fires. Use either instead of polling. agents=[...] refuses a lead: it watches worker state, which a lead does not write. lead_project_id is the QUEEN's alone: a one-shot that fires when another registered project's running lead ENDS A TURN (never 'finished its work'), stored in and delivered to the queen's own project, and ended with a named reason if that lead's pane dies, is reissued, or restarts.",
+        "Wake up when watched agents go idle (exact state from Claude Code hooks) or max_wait_seconds passes - except delivery HOLDS past that bound instead, for as long as the target pane is on a dialog or has unsubmitted human text in it, rather than pasting the wake body into either (.claude/rules/tmux-and-panes.md). Two shapes for workers, plus one for the queen, and you pass EXACTLY ONE of them. agents=[...] is a ONE-SHOT over a named list: mode=any fires on the first fresh idle transition, mode=all fires when every watched agent is idle (returns already_satisfied without scheduling anything if they all are now), and either way it stops watching once it fires. Arming a one-shot of the same mode for the same deliver target and an identical watched set cancels your own older pending one and names it in the receipt's superseded. scope=\"project\" is a STANDING WATCH over the crew you spawn in this project, including workers spawned later: it never stops watching, and on each finish it delivers a roster naming who finished and who is still going, until max_wait_seconds runs out or you wake_cancel it. Workers you close yourself are not reported, including their held finish notices. You may hold ONE standing watch per project: a second call is refused and names the one already running, since two would report every finish twice. Use the standing watch when you are running more than one worker - a one-shot leaves every other worker unwatched from the moment it fires. Use either instead of polling. agents=[...] refuses a lead: it watches worker state, which a lead does not write. lead_project_id is the QUEEN's alone: a one-shot that fires when another registered project's running lead ENDS A TURN (never 'finished its work'), stored in and delivered to the queen's own project, and ended with a named reason if that lead's pane dies, is reissued, or restarts.",
       annotations: {
         readOnlyHint: false,
         destructiveHint: false,
@@ -902,7 +902,7 @@ export function registerWakes(server: McpServer): void {
       description:
         "List pending wake-ups in this project, plus recently_delivered: the last " +
         `${RECENTLY_FIRED_LIMIT} one-shot wakes that have already fired, with their delivery ` +
-        "state (typed_at, held_at/held_reason, confirmation, delivery_method, delivered_by, socket_attempt_at). A one-shot wake leaves the " +
+        "state (typed_at, held_at/held_reason, confirmation, delivery_method, delivered_by, minted_by for notices hive files, socket_attempt_at). A one-shot wake leaves the " +
         "pending list the moment it fires; recently_delivered is where to check whether it " +
         "was actually typed and, if its target has a confirmation channel, acknowledged.",
       annotations: {
@@ -932,6 +932,7 @@ export function registerWakes(server: McpServer): void {
             ...baseWakeFields(t),
             fired_at: t.fired_at,
             fire_count: t.fire_count,
+            minted_by: t.minted_by,
             ...deliveryState(t, hasChannel),
           })),
         };

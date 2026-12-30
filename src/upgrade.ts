@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { realpathSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import { cliPath } from "./dispatcher.js";
+import { cliPath, stableInterpreter } from "./dispatcher.js";
 
 export type InstallShape =
   | { kind: "checkout"; packageRoot: string }
@@ -37,7 +37,7 @@ export function detectInstallShape(cli = cliPath(), npmCommand = "npm"): Install
   return { kind: "unknown", packageRoot, cli, gitState, npmRoot, reason };
 }
 
-export function checkoutUpgradeSteps(packageRoot: string, node = process.execPath): UpgradeStep[] {
+export function checkoutUpgradeSteps(packageRoot: string, node = stableInterpreter()): UpgradeStep[] {
   return [
     { label: "pull", command: "git", args: ["pull", "--ff-only"], cwd: packageRoot },
     { label: "install", command: "npm", args: ["install"], cwd: packageRoot },
@@ -46,7 +46,7 @@ export function checkoutUpgradeSteps(packageRoot: string, node = process.execPat
   ];
 }
 
-export function globalUpgradeSteps(shape: Extract<InstallShape, { kind: "global" }>, node = process.execPath): UpgradeStep[] {
+export function globalUpgradeSteps(shape: Extract<InstallShape, { kind: "global" }>, node = stableInterpreter()): UpgradeStep[] {
   return [
     { label: "install", command: shape.npmCommand, args: ["install", "-g", "@cmgmyr/hive@latest"] },
     { label: "setup", command: node, args: [join(shape.npmRoot, "@cmgmyr/hive/dist/cli.js"), "setup"] },

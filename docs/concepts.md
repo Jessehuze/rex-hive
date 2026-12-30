@@ -40,6 +40,8 @@ Without `HIVE_AGENT_ID`, you are `user:<username>`. Ask `whoami` inside a sessio
 
 Ask any session for `help(topic="workflow")`. Short version: the lead interviews you, writes the plan to a pad, splits it into todos with blockers, and workers pull unblocked todos, comment their handoffs, and complete them. Completing a todo reports which todos it unblocked.
 
+A standing watch reports your crew as workers finish or go away. It skips workers you close yourself, including finish notices held before the close. Workers that end on their own or that another actor closes are still reported.
+
 ## Project scope
 
 State is scoped to a project (a directory). The scope resolves in this order: an explicit `project_id` argument, the session's `project_select` choice, then auto-detection from the working directory. A working directory that matches no registered project becomes a new project automatically; sessions never silently attach to an unrelated one. Use `project_select` or `project_id` to reach another project's state on purpose.

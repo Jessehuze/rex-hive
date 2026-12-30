@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, beforeEach, describe, it } from "node:test";
@@ -17,6 +18,7 @@ import {
   sleep,
   tmux,
   tmuxCallsIn,
+  until,
 } from "./helpers.mjs";
 
 const { hasTmux, cleanup } = isolateTmux("the reissued-pane show/hide tests");
@@ -44,6 +46,33 @@ const rowFor = (name) =>
 const paneWindowOf = (pane) => tmux("display-message", "-p", "-t", pane, "#{window_id}");
 const windowsIn = (name) => tmux("list-windows", "-t", `=${name}`, "-F", "#{window_id}").split("\n").filter(Boolean);
 const panePidOf = (pane) => tmux("display-message", "-p", "-t", pane, "#{pane_pid}");
+
+function stopHandshake(name) {
+  const bin = mkdtempSync(join(dirs.tmp, `${name}-`));
+  const acknowledged = join(bin, "c-c-sent");
+  const release = join(bin, "release");
+  const realTmux = execFileSync("which", ["tmux"], { encoding: "utf8" }).trim();
+  writeFileSync(join(bin, "tmux"), `#!/usr/bin/env node
+const { execFileSync } = require("node:child_process");
+const { existsSync, writeFileSync } = require("node:fs");
+const args = process.argv.slice(2);
+const output = execFileSync(${JSON.stringify(realTmux)}, args);
+if (args[0] === "send-keys" && args[args.length - 1] === "C-c") {
+  writeFileSync(${JSON.stringify(acknowledged)}, "sent");
+  const deadline = Date.now() + 8000;
+  while (!existsSync(${JSON.stringify(release)}) && Date.now() < deadline) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+  }
+  if (!existsSync(${JSON.stringify(release)})) process.exit(97);
+}
+process.stdout.write(output);
+`, { mode: 0o755 });
+  return {
+    path: `${bin}:${process.env.PATH}`,
+    wait: () => until(() => existsSync(acknowledged), 20000, 25, `${name} C-c handshake acknowledgement`),
+    release: () => writeFileSync(release, "release"),
+  };
+}
 
 function serverIsGone() {
   try {
@@ -229,10 +258,13 @@ describe("stopProcess acts only on a command row that owns its pane", () => {
     const started = await runCli(["start", "trapper"], opts);
     assert.equal(started.code, 0, started.stdout + started.stderr);
     const row = rowFor("trapper");
+    const handshake = stopHandshake("cli-stop");
+    let stopping;
     try {
-      const stopping = runCli(["stop", "trapper"], opts);
-      await sleep(600);
+      stopping = runCli(["stop", "trapper"], { ...opts, env: { PATH: handshake.path } });
+      await handshake.wait();
       db.prepare("UPDATE agents SET pane_pid = '1' WHERE project_id = ? AND name = 'trapper' AND status = 'running'").run(projectId);
+      handshake.release();
       const { stdout } = await stopping;
       assert.match(stdout, /trapper: its row was closed or recorded a different pane during the stop, so hive touched nothing further$/m);
       assert.equal(panePidOf(row.tmux_target), row.pane_pid, "the trapped process must not have been killed");
@@ -241,7 +273,9 @@ describe("stopProcess acts only on a command row that owns its pane", () => {
       const marker = db.prepare("SELECT 1 FROM kv WHERE project_id = ? AND key = ?").get(projectId, `stopping:${id}`);
       assert.equal(marker, undefined, "a stop that touched nothing must not leave its stopping marker behind");
     } finally {
-      tmux("kill-pane", "-t", row.tmux_target);
+      handshake.release();
+      if (stopping) await stopping;
+      try { tmux("kill-pane", "-t", row.tmux_target); } catch {}
       db.prepare("UPDATE agents SET status = 'closed' WHERE project_id = ? AND name = 'trapper'").run(projectId);
     }
   });
@@ -252,19 +286,24 @@ describe("stopProcess acts only on a command row that owns its pane", () => {
     const row = db
       .prepare("SELECT tmux_target, pane_pid FROM agents WHERE project_id = ? AND name = 'trapper' AND status = 'running'")
       .get(projectId);
-    const mcp = new McpClient({ cwd: dirs.projectDir, dataDir: dirs.dataDir });
+    const handshake = stopHandshake("mcp-agent-close");
+    const mcp = new McpClient({ cwd: dirs.projectDir, dataDir: dirs.dataDir, env: { PATH: handshake.path } });
     await mcp.start();
+    let closing;
     try {
-      const closing = mcp.call("agent_close", { name: "trapper" });
-      await sleep(600);
+      closing = mcp.call("agent_close", { name: "trapper" });
+      await handshake.wait();
       db.prepare("UPDATE agents SET pane_pid = '1' WHERE project_id = ? AND name = 'trapper' AND status = 'running'").run(projectId);
+      handshake.release();
       const receipt = await closing;
       assert.equal(receipt.closed, false);
       assert.equal(receipt.stop_leg, "unreachable");
       assert.equal(panePidOf(row.tmux_target), row.pane_pid);
     } finally {
+      handshake.release();
+      if (closing) await closing.catch(() => {});
       await mcp.close();
-      tmux("kill-pane", "-t", row.tmux_target);
+      try { tmux("kill-pane", "-t", row.tmux_target); } catch {}
       db.prepare("UPDATE agents SET status = 'closed' WHERE project_id = ? AND name = 'trapper'").run(projectId);
     }
   });

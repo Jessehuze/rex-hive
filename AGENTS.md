@@ -9,7 +9,7 @@ hive is an MCP server plus CLI that gives multiple Claude Code sessions one shar
 ```bash
 npm run build     # compile to dist/ (required before anything runs)
 npm run watch     # compile on change
-hive setup        # re-pin the hive command to the interpreter that built dist/
+hive setup        # re-pin the hive command to the Node that runs hive setup
 hive upgrade      # update a global install; checkouts print a recipe unless --run
 hive doctor       # environment check + stale-state sweep
 ```

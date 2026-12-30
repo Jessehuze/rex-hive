@@ -22,7 +22,7 @@ describe("wake_when_idle supersedes the same owner's older one-shot", { skip: ha
   let w2;
 
   before(async () => {
-    mcp = new McpClient({ cwd: dirs.projectDir, dataDir: dirs.dataDir, env: { HIVE_SPAWN_READY_MS: "1000" } });
+    mcp = new McpClient({ cwd: dirs.projectDir, dataDir: dirs.dataDir, env: { HIVE_SPAWN_READY_MS: "1000", HIVE_SCHEDULER_INTERVAL_MS: "2147483647" } });
     await mcp.start();
     const who = await mcp.call("whoami");
     projectId = who.project.id;

@@ -1,4 +1,3 @@
-import { execFileSync, spawnSync } from "node:child_process";
 import { isTerminal, readGlobalConfig, type Terminal } from "./globalConfig.js";
 import { defaultRexServer, rexCallerBlock } from "./rexCli.js";
 import {
@@ -23,6 +22,7 @@ import {
   type RexSnapshot, type RexSubagents,
 } from "./terminal/rex.js";
 import {
+  attachTmux,
   cancelCopyMode as tmuxCancelCopyMode,
   captureFinalScreen as tmuxCaptureFinalScreen,
   capturePane as tmuxCapturePane,
@@ -52,6 +52,7 @@ import {
   panePid as tmuxPanePid,
   panePidForRecord as tmuxPanePidForRecord,
   paneProcessExited as tmuxPaneProcessExited,
+  paneServerState as tmuxPaneServerState,
   paneTitle as tmuxPaneTitle,
   pollPaneReadiness as tmuxPollPaneReadiness,
   rowAlive as tmuxRowAlive,
@@ -70,6 +71,7 @@ import {
   targetPid as tmuxTargetPid,
   tmux,
   tmuxSocketPath,
+  tmuxVersion,
   tmuxWithClientPath,
   waitForPaneEstablished as tmuxWaitForPaneEstablished,
   waitForPaneInput as tmuxWaitForPaneInput,
@@ -200,7 +202,7 @@ function rexLeadSpec(rex: RespawnArgs["rex"], cwd: string, env: string[], comman
 }
 
 export function attachInteractive(argv: string[]): number {
-  return spawnSync("tmux", argv, { stdio: "inherit" }).status ?? 0;
+  return attachTmux(argv).status ?? 0;
 }
 
 export const createBareWindow = (argv: string[]): string => tmux(...argv);
@@ -236,7 +238,7 @@ export function interruptPane(target: string): void {
   tmux("send-keys", "-t", target, "C-c");
 }
 
-export const terminalVersion = (): string => execFileSync("tmux", ["-V"], { encoding: "utf8" }).trim();
+export const terminalVersion = (): string => tmuxVersion().trim();
 
 export const serverEnvironment = (name: string): string => tmux("show-environment", "-g", name);
 
@@ -388,6 +390,15 @@ export function paneProcessExited(target: string): boolean | null {
   const probe = rexProbe(target);
   return probe.live === null ? null : probe.live === false || probe.exited;
 }
+
+export function paneServerState(target: string): { serverPid: string; dead: boolean } | null {
+  if (!isRexTarget(target)) return tmuxPaneServerState(target);
+  const probe = rexProbe(target);
+  return probe.live === null ? null : { serverPid: "rex", dead: probe.live === false || probe.exited };
+}
+
+export const windowServerPid = (window: string): string | null =>
+  tmux("list-panes", "-t", window, "-F", "#{pid}").split("\n")[0] ?? null;
 
 export function paneInCopyMode(target: string): boolean | null {
   return isRexTarget(target) ? false : tmuxPaneInCopyMode(target);

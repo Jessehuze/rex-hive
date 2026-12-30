@@ -1,12 +1,13 @@
 import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { dataDir, db } from "./db.js";
 import { shellQuote } from "./tmux.js";
+import { stableInterpreter } from "./dispatcher.js";
 import type { ContextRecordKind } from "./transcript.js";
 import { effectiveClaudeStatusLine, statusLineEntry } from "./statusline.js";
+import { readOnlyBoundaryPaths } from "./writablePaths.js";
 
 export interface HookEntry {
   matcher?: string;
@@ -24,7 +25,7 @@ export function hookEntry(event: string, contextRecord?: ContextRecordKind): Hoo
       `hive: this process's own interpreter (${process.execPath}) no longer exists on disk; refusing to register worker-state hooks under a path that would start nothing.`,
     );
   }
-  const node = shellQuote(process.execPath);
+  const node = shellQuote(stableInterpreter());
   return { hooks: [{ type: "command", command: `${node} ${shellQuote(hookScript)} ${event}${contextRecord ? ` ${contextRecord}` : ""}` }] };
 }
 
@@ -61,7 +62,7 @@ function stateHookSettings(): { hooks: Record<string, HookEntry[]> } {
   };
 }
 
-export function ensureWorkerHooksFile(agentId: number, options: { includePostToolUse: boolean; readOnly?: boolean }): string {
+export function ensureWorkerHooksFile(agentId: number, options: { includePostToolUse: boolean; readOnly?: boolean; writablePaths?: string[] }): string {
   const worker = db.prepare("SELECT cwd FROM agents WHERE id = ? AND kind = 'agent'").get(agentId) as { cwd: string } | undefined;
   if (!worker) throw new Error(`hive: worker ${agentId} does not exist`);
   const privateTmpDir = options.readOnly ? readOnlyTmpDir(agentId) : undefined;
@@ -80,7 +81,10 @@ export function ensureWorkerHooksFile(agentId: number, options: { includePostToo
             failIfUnavailable: true,
             autoAllowBashIfSandboxed: true,
             allowUnsandboxedCommands: false,
-            filesystem: { denyWrite: readOnlyDenyWrite(worker.cwd) },
+            filesystem: {
+              denyWrite: readOnlyDenyWrite(worker.cwd),
+              ...(options.writablePaths ? { allowWrite: options.writablePaths.map(claudeSandboxPath) } : {}),
+            },
           },
           env: { CLAUDE_CODE_TMPDIR: privateTmpDir! },
         }
@@ -108,23 +112,7 @@ export function removeReadOnlyTmpDir(agentId: number): string | null {
 }
 
 export function readOnlyDenyWrite(cwd: string): string[] {
-  const realCwd = realpathSync(cwd);
-  const paths = [claudeSandboxPath(realCwd)];
-  try {
-    const commonDir = execFileSync(
-      "git",
-      ["-C", realCwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] },
-    ).trim();
-    if (commonDir) {
-      const realCommonDir = realpathSync(commonDir);
-      const sandboxPath = claudeSandboxPath(realCommonDir);
-      if (!paths.includes(sandboxPath)) paths.push(sandboxPath);
-    }
-  } catch {
-    // A missing git repository leaves the cwd as the only denied path.
-  }
-  return paths;
+  return readOnlyBoundaryPaths(cwd).map(claudeSandboxPath);
 }
 
 function claudeSandboxPath(path: string): string {

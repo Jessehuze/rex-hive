@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { nodeRangeForNodeApi, requiredNodeApi } from "./abi.js";
-import { cliPath, dispatcherPath, readDispatcher } from "./dispatcher.js";
+import { cliPath, dispatcherPath, readDispatcher, sameInterpreter } from "./dispatcher.js";
 
 export type SessionProbe =
   | { probed: false; detail: string }
@@ -94,7 +94,7 @@ export function sessionStartVerdict(probe: SessionProbe, target: () => ReexecTar
   ];
   const pinned = target();
 
-  if (pinned !== null && pinned.state !== "gone" && pinned.path !== probe.execPath) {
+  if (pinned !== null && pinned.state !== "gone" && !sameInterpreter(pinned.path, probe.execPath)) {
     if (pinned.state === "loads") {
       return {
         level: "warn",

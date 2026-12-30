@@ -30,12 +30,12 @@ jobs:
             node: "22.14.0"
             alt: 24
             tmux: "3.7c"
-            skipped: 28
+            skipped: 29
           - os: ubuntu-latest
             node: 24
             alt: 22
-            tmux: "3.8"
-            skipped: 28
+            tmux: "3.8a"
+            skipped: 29
     name: test (${{ matrix.os }}, node ${{ matrix.node }})
     steps:
       - uses: actions/checkout@v7

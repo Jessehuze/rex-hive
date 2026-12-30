@@ -455,3 +455,18 @@ describe("hive CLI pads", () => {
     assert.equal(readdirSync(dirs.tmp).filter((file) => /^hive-pad-\d+-board\.r/.test(file)).length, 0);
   });
 });
+
+describe("hive pad --save hints", () => {
+  it("suggests --export when no saved pad export exists", async () => {
+    const mcp = new McpClient({ cwd: dirs.projectDir, dataDir: dirs.dataDir });
+    await mcp.start();
+    try {
+      await mcp.call("pad_write", { name: "hint-test-pad", content: "pad content" });
+    } finally {
+      await mcp.close();
+    }
+    const result = await runCli(["pad", "hint-test-pad", "--save"], cliOpts);
+    assert.equal(result.code, 1);
+    assert.match(result.stdout, /Export one with: hive pad "hint-test-pad" --export/);
+  });
+});

@@ -50,7 +50,14 @@ describe("normalizeRexVt", () => {
   });
 });
 
+const plainScreen = (name) => normalizeRexVt(rexFixture(name)).replace(/\x1b\[[0-9;]*m/g, "");
+
 describe("Rex vt captures classify the same as their tmux counterparts", () => {
+  it("choice checks read the plain capture production uses, which carries no styling", () => {
+    assert.match(plainScreen("claude-dialog.vt"), /^ Esc to cancel · Tab to amend$/m);
+    assert.doesNotMatch(plainScreen("claude-dialog.vt"), /\x1b\[/);
+  });
+
   it("Rex vt captures classify the same as their tmux counterparts", () => {
     const idle = T.inputBoxSnapshotFromRaw(normalizeRexVt(rexFixture("claude-idle.vt")));
     assert.equal(idle.box?.state, "ghost", "the README's empty box shows claude's dim placeholder, which InputBoxState calls ghost");
@@ -60,17 +67,17 @@ describe("Rex vt captures classify the same as their tmux counterparts", () => {
     assert.notEqual(typing.box?.text, "");
     assert.equal(T.holdsHumanInput(typing.box), true);
     for (const name of ["claude-dialog.vt", "claude-trust-dialog.vt"]) {
-      const check = T.paneChoiceCheckFromRaw(normalizeRexVt(rexFixture(name)));
+      const check = T.paneChoiceCheckFromRaw(plainScreen(name));
       assert.equal(check.awaitingChoice, true, name);
     }
     for (const name of ["claude-idle.vt", "claude-typing.vt"]) {
-      assert.equal(T.paneChoiceCheckFromRaw(normalizeRexVt(rexFixture(name))).awaitingChoice, false, name);
+      assert.equal(T.paneChoiceCheckFromRaw(plainScreen(name)).awaitingChoice, false, name);
     }
   });
 
   it("the trust dialog is only recognised once its cursor-forward gaps are spaces", () => {
     assert.equal(T.paneChoiceCheckFromRaw(rexFixture("claude-trust-dialog.vt")).awaitingChoice, false);
-    assert.equal(T.paneChoiceCheckFromRaw(normalizeRexVt(rexFixture("claude-trust-dialog.vt"))).awaitingChoice, true);
+    assert.equal(T.paneChoiceCheckFromRaw(plainScreen("claude-trust-dialog.vt")).awaitingChoice, true);
   });
 
   it("an idle box gives a trailer view and a dialog gives none", () => {

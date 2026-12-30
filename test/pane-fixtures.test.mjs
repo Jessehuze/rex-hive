@@ -8,15 +8,21 @@ import { REPO, isolateTmux, until } from "./helpers.mjs";
 
 const { hasTmux, cleanup } = isolateTmux("the pane fixture tests");
 
-const { paneAwaitingChoice, paneHasInputBox, waitForPaneInput, describePaneChoice, inputBoxState } = await import(
-  "../dist/tmux.js"
-);
+const { paneAwaitingChoice, paneHasInputBox, waitForPaneInput, describePaneChoice, inputBoxState, screenAwaitingChoice } =
+  await import("../dist/tmux.js");
 
 const FIXTURES = join(REPO, "test", "fixtures", "panes");
 
 const CASES = [
   { file: "ready-idle.txt", name: "ready", marker: "for agents", awaitingChoice: false, ready: true },
   { file: "folder-trust-dialog.txt", name: "trust", marker: "trust this folder", awaitingChoice: true, ready: false },
+  {
+    file: "folder-trust-dialog-lowercase-hints.txt",
+    name: "trust-lowercase",
+    marker: "enter to confirm · esc to cancel",
+    awaitingChoice: true,
+    ready: false,
+  },
   { file: "model-picker-dialog.txt", name: "model", marker: "Select model", awaitingChoice: true, ready: false },
   { file: "busy-mid-turn.txt", name: "busy", marker: "lighthouse keeper", awaitingChoice: false, ready: true },
 
@@ -153,6 +159,16 @@ describe(
     }
   },
 );
+
+describe("lower-case key hints stay distinct from ordinary prose", () => {
+  it("does not read a worker sentence containing esc to cancel as a dialog footer", () => {
+    assert.equal(screenAwaitingChoice("The option is esc to cancel."), false);
+  });
+
+  it("does not read a title-case Ctrl+G sentence as a dialog footer", () => {
+    assert.equal(screenAwaitingChoice("Use Ctrl+G to edit in Zed and update the plan."), false);
+  });
+});
 
 describe(
   "a border wider than the pane wraps into several rows and is still ONE edge (todo 399)",
@@ -308,7 +324,7 @@ describe("stray-esc-above-the-narrow-window.txt carries the bytes the t403stray 
     .split("\n")
     .map((row) => row.replace(/\x1b\[[0-9;]*m/g, "").trimEnd());
   const lastNonBlank = rows.reduce((last, row, i) => (row.trim() === "" ? last : i), -1);
-  const lowestStray = rows.reduce((last, row, i) => (row.includes("Esc to cancel") ? i : last), -1);
+  const lowestStray = rows.reduce((last, row, i) => (row.includes("enter to confirm · esc to cancel") ? i : last), -1);
 
   it("quotes the dialog footer OUTSIDE the narrow window and INSIDE the raw one", () => {
     assert.ok(lowestStray >= 0, "the whole point of this fixture is that it quotes the footer somewhere");

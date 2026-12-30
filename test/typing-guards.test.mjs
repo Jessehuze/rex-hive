@@ -247,6 +247,14 @@ describe("agent_send", { skip: hasTmux ? false : "tmux is not installed" }, () =
     );
   });
 
+  it("holds text on the 2.1.341 lower-case folder-trust footer", async () => {
+    const name = await showing("send-trust-lowercase", "folder-trust-dialog-lowercase-hints.txt");
+    const receipt = await mcp.call("agent_send", { name, text: "1. Yes, I trust this folder" });
+    assert.equal(receipt.sent, false);
+    assert.match(receipt.note, /waiting on a choice/);
+    assert.match(receipt.tail, /enter to confirm · esc to cancel/);
+  });
+
   it("refuses text into the /model picker", async () => {
     const name = await showing("send-model", "model-picker-dialog.txt");
     const receipt = await mcp.call("agent_send", { name, text: "3" });
